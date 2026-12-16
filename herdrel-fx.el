@@ -541,7 +541,9 @@ CALL has :name and :arguments-json."
         (push (list :id (format "fx-%d-agent" index)
                     :kind 'agent :text assistant)
               items))
-      (nreverse items))))
+      (mapcar (lambda (item)
+                (append item (list :turn index)))
+              (nreverse items)))))
 
 (defun herdrel-fx-parse-detail (out)
   "Return the fx detail plist parsed from `fx session --json' output OUT.
@@ -675,10 +677,13 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
     (let* ((all (herdrel-fx--cells-list (car state)))
            (count (length all)))
       (when all
-        (list :turn turn
-              :items (if (> count 80)
+        (let ((items (if (> count 80)
                          (cl-subseq all (- count 80))
-                       all))))))
+                       all)))
+          (list :turn turn
+                :items (mapcar (lambda (item)
+                                 (append item (list :turn turn)))
+                               items)))))))
 
 (defun herdrel-fx-parse-live-turn (log)
   "Parse fx session log text LOG into the turn currently in progress.

@@ -68,6 +68,11 @@ nil means show all lines."
                  (const :tag "Unlimited" nil))
   :group 'herdrel)
 
+(defcustom herdrel-chat-auto-fold-old-turns t
+  "When non-nil, fold turns older than the latest two when a new turn starts."
+  :type 'boolean
+  :group 'herdrel)
+
 (defcustom herdrel-chat-refresh-debounce 0.05
   "Seconds to coalesce multiple Core events before refreshing a session."
   :type 'number

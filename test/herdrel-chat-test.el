@@ -185,6 +185,70 @@
             (should (string-match-p "^print('ok')$" text))))
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-tool-heading-and-default-fold ()
+  "Tool headings show the command and tool subtrees start folded."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-tool-fold*"))
+        (items (list (list :id "u1" :kind 'user :text "q" :turn 1)
+                     (list :id "t1" :kind 'tool :name "shell"
+                           :summary "git status" :command "git status"
+                           :output " M file\n" :state 'done :turn 1))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (let ((herdrel-chat-show-tool-output t))
+            (herdrel-chat--render-items buffer items))
+          (let ((text (buffer-string)))
+            (should (string-match-p "\\*\\*\\* Tool: shell: git status" text))
+            (should-not (string-match-p "^: git status$" text)))
+          (goto-char (point-min))
+          (should (re-search-forward "^\\*\\*\\* Tool: shell" nil t))
+          (goto-char (match-end 0))
+          (forward-line 1)
+          (should (org-fold-folded-p (point)))
+          ;; The folded tool body must not swallow the input prompt.
+          (goto-char (point-max))
+          (search-backward "❯")
+          (should-not (org-fold-folded-p (point))))
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-auto-folds-old-turns ()
+  "Fold turns older than the latest two when a new turn starts."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-fold*"))
+         (turn (lambda (n)
+                 (list (list :id (format "u%d" n) :kind 'user
+                             :text (format "turn %d" n) :turn n)
+                       (list :id (format "a%d" n) :kind 'agent
+                             :text (format "answer %d" n) :turn n))))
+         (items (list (funcall turn 1) (funcall turn 2)))
+         (folded-states
+          (lambda ()
+            (let (states)
+              (save-excursion
+                (goto-char (point-min))
+                (while (re-search-forward "^\\* You" nil t)
+                  (goto-char (match-end 0))
+                  (forward-line 1)
+                  (push (if (org-fold-folded-p (point)) t nil)
+                        states)))
+              (nreverse states)))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer (apply #'append items))
+          ;; Initial render keeps everything open.
+          (should (equal (funcall folded-states) '(nil nil)))
+          ;; New turn: fold the turn before last, keep the previous and new open.
+          (let ((three (append items (list (funcall turn 3)))))
+            (herdrel-chat--render-items buffer (apply #'append three))
+            (should (equal (funcall folded-states) '(t nil nil)))
+            ;; Another new turn folds the older turns as well.
+            (let ((four (append three (list (funcall turn 4)))))
+              (herdrel-chat--render-items buffer (apply #'append four))
+              (should (equal (funcall folded-states) '(t t nil nil))))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-renders-tool-output-when-enabled ()
   "Render tool output as an escaped Org example block only when enabled."
   (let ((buffer (generate-new-buffer " *herdrel-chat-tool-output*"))
@@ -373,13 +437,13 @@
           (let ((text (buffer-string)))
             (should (string-match-p "^\* You$" text))
             (should (string-match-p "^run the tests$" text))
-            (should (string-match-p "^\* Assistant$" text))
+            (should (string-match-p "^\\*\\* Assistant$" text))
             (should (string-match-p "^#\\+begin_src typescript$" text))
             (should (string-match-p "^const x: number = 1;$" text))
             (should (string-match-p "^#\\+end_src$" text))
             (should (string-match-p (concat "^" (regexp-quote "*done*") "$") text))
-            (should (string-match-p "^\*\* Tool: shell (running)$" text))
-            (should (string-match-p "^: just test$" text))
+            (should (string-match-p "^\*\*\* Tool: shell: just test (running)$" text))
+            (should-not (string-match-p "^: just test$" text))
             (should (string-match-p "^- Note: interrupted$" text)))
           ;; Transcript and prompt are read-only; the input area is editable.
           (should (get-text-property (point-min) 'read-only))

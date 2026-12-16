@@ -56,6 +56,9 @@
 (defvar-local herdrel-chat--render-options nil
   "Tool rendering options used for the current chat transcript.")
 
+(defvar-local herdrel-chat--rendered-turn-count nil
+  "Number of turns rendered last time, for auto-folding new turns.")
+
 (defun herdrel-chat--single-line (text)
   "Return TEXT flattened to one line, or an empty string."
   (if (stringp text)
@@ -66,35 +69,41 @@
   "Insert Org heading TITLE tagged with chat item ID."
   (insert (propertize title 'herdrel-chat-item id) "\n"))
 
-(defun herdrel-chat--insert-markdown (text)
-  "Insert Markdown TEXT converted to Org at point."
+(defun herdrel-chat--insert-markdown (text &optional level)
+  "Insert Markdown TEXT converted to Org at point, headings at LEVEL."
   (when (stringp text)
-    (let ((converted (herdrel-org-convert text 2)))
+    (let ((converted (herdrel-org-convert text (or level 2))))
       (unless (string-empty-p converted)
         (insert converted)
         (unless (string-suffix-p "\n" converted)
           (insert "\n"))))))
 
-(defun herdrel-chat--insert-item (item)
-  "Insert the Org representation of chat ITEM at point."
+(defun herdrel-chat--insert-item (item &optional turn-start)
+  "Insert the Org representation of chat ITEM at point.
+TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
   (let ((kind (plist-get item :kind))
         (id (plist-get item :id)))
     (pcase kind
       ('user
-       (herdrel-chat--insert-heading "* You" id)
-       (herdrel-chat--insert-markdown (plist-get item :text))
+       (herdrel-chat--insert-heading (if turn-start "* You" "** You") id)
+       (herdrel-chat--insert-markdown (plist-get item :text)
+                                      (if turn-start 2 3))
        (let ((images (or (plist-get item :images) 0)))
          (when (and (integerp images) (> images 0))
            (insert (format "[%d image%s attached]\n"
                            images (if (= images 1) "" "s")))))
        (insert "\n"))
       ('agent
-       (herdrel-chat--insert-heading "* Assistant" id)
-       (herdrel-chat--insert-markdown (plist-get item :text))
+       (herdrel-chat--insert-heading
+        (if turn-start "* Assistant" "** Assistant") id)
+       (herdrel-chat--insert-markdown (plist-get item :text)
+                                      (if turn-start 2 3))
        (insert "\n"))
       ('reasoning
-       (herdrel-chat--insert-heading "** Thinking" id)
-       (herdrel-chat--insert-markdown (plist-get item :text))
+       (herdrel-chat--insert-heading
+        (if turn-start "* Thinking" "*** Thinking") id)
+       (herdrel-chat--insert-markdown (plist-get item :text)
+                                      (if turn-start 2 4))
        (insert "\n"))
       ('tool
        (let ((name (or (plist-get item :name) "tool"))
@@ -104,24 +113,26 @@
              (state (plist-get item :state))
              (input (plist-get item :input))
              (output (plist-get item :output)))
-         (herdrel-chat--insert-heading
-          (format "** Tool: %s%s" name
-                  (cond ((eq state 'running) " (running)")
-                        ((eq state 'failed) " (failed)")
-                        (t "")))
-          id)
-         (if (and (stringp command)
-                  (string-match-p "\n" (string-trim command)))
-             (progn
-               (insert (format "#+begin_src %s\n" language))
-               (dolist (line (split-string
-                              (string-trim command "\n")
-                              "\n"))
-                 (insert (herdrel-org-escape-block-line line) "\n"))
-               (insert "#+end_src\n"))
-           (unless (string-empty-p (string-trim (or summary "")))
-             (insert (format ": %s\n"
-                             (herdrel-chat--single-line summary)))))
+         (let ((title-summary
+                (unless (string-empty-p (string-trim (or summary "")))
+                  (herdrel-chat--single-line summary))))
+           (herdrel-chat--insert-heading
+            (format "%s Tool: %s%s%s"
+                    (if turn-start "*" "***")
+                    name
+                    (if title-summary (concat ": " title-summary) "")
+                    (cond ((eq state 'running) " (running)")
+                          ((eq state 'failed) " (failed)")
+                          (t "")))
+            id))
+         (when (and (stringp command)
+                    (string-match-p "\n" (string-trim command)))
+           (insert (format "#+begin_src %s\n" language))
+           (dolist (line (split-string
+                          (string-trim command "\n")
+                          "\n"))
+             (insert (herdrel-org-escape-block-line line) "\n"))
+           (insert "#+end_src\n"))
          (when (and herdrel-chat-show-tool-input
                     (stringp input) (not (string-empty-p input)))
            (insert "#+begin_src json\n" input "\n#+end_src\n"))
@@ -191,6 +202,69 @@
      start end
      '(read-only t front-sticky (read-only) rear-nonsticky (read-only)))))
 
+(defun herdrel-chat--item-starts-turn-p (item previous first-p)
+  "Return non-nil when ITEM starts a turn after PREVIOUS.
+FIRST-P is non-nil when ITEM is the first transcript item."
+  (cond
+   (first-p t)
+   ((or (plist-member item :turn)
+        (plist-member previous :turn))
+    (not (equal (plist-get item :turn)
+                (plist-get previous :turn))))
+   (t (eq (plist-get item :kind) 'user))))
+
+(defun herdrel-chat--turn-start-indices (items)
+  "Return item indices in ITEMS that begin a chat turn."
+  (let ((starts nil)
+        (index 0)
+        (previous nil))
+    (dolist (item items)
+      (when (herdrel-chat--item-starts-turn-p item previous (= index 0))
+        (push index starts))
+      (setq previous item
+            index (1+ index)))
+    (nreverse starts)))
+
+(defun herdrel-chat--fold-marker-range (marker end)
+  "Fold the Org section beginning at heading MARKER up to END."
+  (when (and (markerp marker) (marker-position marker)
+             (integerp end) (> end (marker-position marker)))
+    (save-excursion
+      (goto-char marker)
+      (when (looking-at-p "^\\*+ ")
+        (let ((from (line-end-position))
+              (modified (buffer-modified-p)))
+          (when (< from end)
+            (let ((inhibit-read-only t)
+                  (buffer-undo-list t))
+              (condition-case nil
+                  (if (fboundp 'org-fold-region)
+                      (org-fold-region from end t 'outline)
+                    (put-text-property from end 'invisible 'outline))
+                (error nil))
+              (set-buffer-modified-p modified))))))))
+
+(defun herdrel-chat--maybe-auto-fold-turns (items)
+  "Fold turns older than the latest two after a new turn arrives."
+  (when herdrel-chat-auto-fold-old-turns
+    (let* ((starts (herdrel-chat--turn-start-indices items))
+           (count (length starts))
+           (previous herdrel-chat--rendered-turn-count))
+      (setq-local herdrel-chat--rendered-turn-count count)
+      (when (and previous (> count previous))
+        (let ((fold-count (- count 2)))
+          (when (> fold-count 0)
+            (let ((markers herdrel-chat--item-markers))
+              (dolist (index (cl-subseq starts 0 fold-count))
+                (let* ((next-index (nth (1+ (cl-position index starts))
+                                        starts))
+                       (end-marker (if next-index
+                                       (nth next-index markers)
+                                     herdrel-chat--transcript-end)))
+                  (herdrel-chat--fold-marker-range
+                   (nth index markers)
+                   (marker-position end-marker)))))))))))
+
 (defun herdrel-chat--render-items (buffer items)
   "Incrementally render ITEMS into chat BUFFER.
 Items that already match the rendered prefix are left untouched."
@@ -225,17 +299,34 @@ Items that already match the rendered prefix are left untouched."
                   (set-marker herdrel-chat--transcript-end start)))
               (goto-char (marker-position herdrel-chat--transcript-end))
               (let ((tail-start (point))
-                    (new-markers nil))
+                    (new-markers nil)
+                    (index k))
                 (dolist (item (nthcdr k items))
-                  (push (copy-marker (point)) new-markers)
-                  (herdrel-chat--insert-item item))
+                  (let* ((previous (and (> index 0)
+                                        (nth (1- index) items)))
+                         (turn-start
+                          (herdrel-chat--item-starts-turn-p
+                           item previous (= index 0))))
+                    (push (copy-marker (point)) new-markers)
+                    (herdrel-chat--insert-item item turn-start))
+                  (setq index (1+ index)))
                 (setq new-markers (nreverse new-markers))
                 (set-marker herdrel-chat--transcript-end (point))
                 (herdrel-chat--apply-read-only tail-start (point))
-                (setq markers (append markers new-markers))))
+                (setq markers (append markers new-markers))
+                ;; Tools start folded so only their command title is visible.
+                (cl-loop for item in (nthcdr k items)
+                         for index from k
+                         when (eq (plist-get item :kind) 'tool)
+                         do (let* ((marker (nth index markers))
+                                   (end-marker (or (nth (1+ index) markers)
+                                                   herdrel-chat--transcript-end)))
+                              (herdrel-chat--fold-marker-range
+                               marker (marker-position end-marker))))))
             (setq-local herdrel-chat--rendered-items items)
             (setq-local herdrel-chat--item-markers markers)
             (setq-local herdrel-chat--render-options options)
+            (herdrel-chat--maybe-auto-fold-turns items)
             (set-buffer-modified-p modified)))))))
 
 (defun herdrel-chat--blocked-notice (session)
@@ -382,6 +473,7 @@ Items that already match the rendered prefix are left untouched."
         (setq-local herdrel-chat--rendered-items nil)
         (setq-local herdrel-chat--item-markers nil)
         (setq-local herdrel-chat--render-options nil)
+        (setq-local herdrel-chat--rendered-turn-count nil)
         (goto-char (marker-position herdrel-chat--input-start))
         (set-buffer-modified-p nil)))))
 
