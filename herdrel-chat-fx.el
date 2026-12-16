@@ -103,13 +103,17 @@ SESSION is a live fx session plist with at least :id."
     (funcall callback
              (list :error
                    (format "Waiting for a live fx session in %s"
-                           (or cwd "this directory"))))))
+                           (or cwd "this directory"))
+                   :waiting t))))
 
-(defun herdrel-chat-fx--fetch-pid (ctx pid callback)
-  "Try the fx lock for PID in CTX and fetch its detail via CALLBACK."
+(defun herdrel-chat-fx--fetch-pid (ctx pid callback &optional on-missing)
+  "Try the fx lock for PID in CTX and fetch its detail via CALLBACK.
+Call ON-MISSING instead of reporting waiting when no lock id is found."
   (let ((command (herdrel-chat-fx--pid-session-command pid)))
     (if (not command)
-        (herdrel-chat-fx--waiting ctx callback)
+        (if on-missing
+            (funcall on-missing)
+          (herdrel-chat-fx--waiting ctx callback))
       (herdrel-chat-backend-exec-login
        ctx command
        (lambda (result)
@@ -118,54 +122,84 @@ SESSION is a live fx session plist with at least :id."
                         (herdrel-chat-fx--valid-session-id
                          (plist-get result :stdout)))))
            (if (not id)
-               (herdrel-chat-fx--waiting ctx callback)
+               (if on-missing
+                   (funcall on-missing)
+                 (herdrel-chat-fx--waiting ctx callback))
              (let ((session (list :id id :pid pid :state "unknown"
                                   :model nil :workspace-root (plist-get ctx :cwd)
                                   :updated 0 :agents nil)))
                (herdrel-chat-fx--fetch-detail ctx session callback)))))))))
 
+(defun herdrel-chat-fx--fetch-sessions (ctx command callback)
+  "Run sessions COMMAND for CTX and call CALLBACK with (PARSED RESULT ERR).
+PARSED is the parsed live_sessions response or nil.  ERR is a parse
+error string when parsing output failed."
+  (herdrel-chat-backend-exec-login
+   ctx command
+   (lambda (result)
+     (condition-case err
+         (let ((parsed
+                (and result
+                     (eql (plist-get result :code) 0)
+                     (herdrel-fx-parse-live-response
+                      (plist-get result :stdout)))))
+           (funcall callback parsed result nil))
+       (error (funcall callback nil result (error-message-string err)))))))
+
+(defun herdrel-chat-fx--fetch-with-sessions (ctx pid sessions callback)
+  "Fetch the selected session from SESSIONS for CTX and PID via CALLBACK."
+  (let ((session (herdrel-fx-select-session sessions pid
+                                            (plist-get ctx :cwd))))
+    (if session
+        (herdrel-chat-fx--fetch-session ctx session callback)
+      (herdrel-chat-fx--waiting ctx callback))))
+
 (defun herdrel-chat-fx--fetch (ctx callback)
   "Fetch an fx snapshot for CTX and call CALLBACK with a result plist."
   (let ((cwd (plist-get ctx :cwd))
         (pid (plist-get ctx :pid)))
-    (herdrel-chat-backend-exec-login
-     ctx
-     "fx sessions --live --all --json 2>/dev/null || fx sessions --live --json"
-     (lambda (result)
-       (condition-case err
-           (let ((code (and result (plist-get result :code)))
-                 (stdout (and result (plist-get result :stdout)))
-                 (stderr (and result (plist-get result :stderr))))
-             (cond
-              ((null result)
-               (funcall callback (list :error "fx request failed")))
-              ((not (eql code 0))
-               (funcall callback
-                        (list :error
-                              (format "fx sessions failed: %s"
-                                      (or (herdrel-chat-fx--single-line stderr)
-                                          "unknown error")))))
-              (t
-               (let* ((parsed (herdrel-fx-parse-live-response stdout))
-                      (sessions (plist-get parsed :sessions)))
-                 (cond
-                  ((not parsed)
-                   (funcall callback
-                            (list :error
-                                  (format "Unrecognized fx sessions output in %s"
-                                          (or cwd "this directory")))))
-                  ((null sessions)
-                   (if (integerp pid)
-                       (herdrel-chat-fx--fetch-pid ctx pid callback)
-                     (herdrel-chat-fx--waiting ctx callback)))
-                  (t
-                   (let ((session (herdrel-fx-select-session sessions pid cwd)))
-                     (herdrel-chat-fx--fetch-session ctx session callback))))))))
-         (error
-          (funcall callback
-                   (list :error
-                         (format "fx chat error: %s"
-                                 (error-message-string err))))))))))
+    (herdrel-chat-fx--fetch-sessions
+     ctx "fx sessions --live --all --json 2>/dev/null"
+     (lambda (parsed _first-result _first-err)
+       (let ((sessions (and parsed (plist-get parsed :sessions))))
+         (if sessions
+             (herdrel-chat-fx--fetch-with-sessions ctx pid sessions callback)
+           (herdrel-chat-fx--fetch-sessions
+            ctx "fx sessions --live --json 2>/dev/null"
+            (lambda (parsed2 result2 parse-err2)
+              (let ((sessions2 (and parsed2 (plist-get parsed2 :sessions)))
+                    (missing-error
+                     (cond
+                      ((and parse-err2 (not parsed2))
+                       (format "fx chat error: %s" parse-err2))
+                      ((and result2
+                            (let ((code (plist-get result2 :code)))
+                              (and (integerp code) (not (eql code 0)))))
+                       (format "fx sessions failed: %s"
+                               (or (herdrel-chat-fx--single-line
+                                    (plist-get result2 :stderr))
+                                   "unknown error"))))))
+                (cond
+                 (sessions2
+                  (herdrel-chat-fx--fetch-with-sessions
+                   ctx pid sessions2 callback))
+                 ((and (integerp pid) (> pid 0))
+                  (herdrel-chat-fx--fetch-pid
+                   ctx pid callback
+                   (lambda ()
+                     (if missing-error
+                         (funcall callback
+                                  (list :error missing-error))
+                       (herdrel-chat-fx--waiting ctx callback)))))
+                 (missing-error
+                  (funcall callback (list :error missing-error)))
+                 ((and (null parsed) (null parsed2))
+                  (funcall callback
+                           (list :error
+                                 (format "Unrecognized fx sessions output in %s"
+                                         (or cwd "this directory")))))
+                 (t
+                  (herdrel-chat-fx--waiting ctx callback))))))))))))
 
 (defun herdrel-chat-fx--live (ctx callback)
   "Fetch the in-progress fx turn for CTX and call CALLBACK with it."
