@@ -1,17 +1,19 @@
-;;; herdrel-chat.el --- Org chat view for fx sessions -*- lexical-binding: t; -*-
+;;; herdrel-chat.el --- Org chat view for Herdrel terminals -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; An Org view of an fx coding agent session, fed asynchronously through
-;; Herdr Core's `machine.exec' so it works for local and remote machines.
-;; fx's CLI answers the questions, its session log supplies the turn in
-;; progress, and `herdrel-org' converts the Markdown to Org text.
+;; An Org chat view for agent terminals managed by Herdr Core.
 ;;
-;; The transcript is read-only; the buffer refreshes on a timer while it
-;; exists and keeps the previous rendering when a refresh fails.
+;; Agent differences live in chat backends registered through
+;; `herdrel-chat-backend'.  The session manager dispatches Core
+;; terminal events to the backend, keeps at most one snapshot request
+;; in flight per terminal, and lets streaming backends opt into short
+;; polling only while the agent is working.  Views render incrementally:
+;; unchanged items are never converted or reinserted, and the editable
+;; input area at the bottom is never touched by transcript updates.
 
 ;;; Code:
 
@@ -23,14 +25,32 @@
 (require 'herdrel-rpc)
 (require 'herdrel-org)
 (require 'herdrel-fx)
+(require 'herdrel-chat-backend)
+(require 'herdrel-chat-fx)
 
 (defcustom herdrel-chat-refresh-interval 2.0
-  "Seconds between two refreshes of a Herdrel chat buffer."
+  "Seconds between live polls while a chat agent is working.
+Idle sessions are refreshed by Core events, not by this timer."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-live-poll-backoff 2.0
+  "Multiplier applied to the live poll delay after an unchanged poll."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-live-poll-max-interval 6.0
+  "Maximum seconds between live polls while the chat buffer is visible."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-hidden-poll-factor 3.0
+  "Multiplier for live poll delay while no view of a session is visible."
   :type 'number
   :group 'herdrel)
 
 (defcustom herdrel-chat-history-tail 200
-  "Number of finished fx turns fetched for a chat buffer.
+  "Number of finished turns fetched for a chat buffer.
 Smaller values read faster from large sessions."
   :type 'integer
   :group 'herdrel)
@@ -40,96 +60,61 @@ Smaller values read faster from large sessions."
   :type 'boolean
   :group 'herdrel)
 
+(defcustom herdrel-chat-refresh-debounce 0.05
+  "Seconds to coalesce multiple Core events before refreshing a session."
+  :type 'number
+  :group 'herdrel)
+
+(defface herdrel-chat-prompt
+  '((t :inherit font-lock-keyword-face))
+  "Face for the chat input prompt."
+  :group 'herdrel)
+
+(cl-defstruct (herdrel-chat--session
+               (:constructor herdrel-chat--make-session)
+               (:copier nil))
+  "State for one terminal's chat backend session."
+  address backend spec machine cwd pid ref
+  session-id state model history-len finished-items
+  live-turn live-items finished-turn items
+  (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
+  poll-timer debounce-timer views last-error)
+
+(defvar herdrel-chat--session-table (make-hash-table :test #'equal)
+  "Map terminal addresses to `herdrel-chat--session' objects.")
+
+(defvar herdrel-chat--hook-installed nil
+  "Non-nil once the Core state hook has been installed.")
+
 (defvar-local herdrel-chat--address nil
   "Terminal address this chat buffer follows.")
 
-(defvar-local herdrel-chat--machine nil
-  "Remote machine of `herdrel-chat--address', or nil for local.")
-
-(defvar-local herdrel-chat--cwd nil
-  "Working directory of the chat's terminal on its machine.")
-
-(defvar-local herdrel-chat--terminal-pid nil
-  "Process id of the chat's terminal, when Core reports one.")
-
 (defvar-local herdrel-chat--session nil
-  "Latest live fx session plist for this chat buffer, or nil.")
+  "Chat session object followed by this buffer.")
 
-(defvar-local herdrel-chat--items nil
-  "Chat items last rendered in this buffer.")
+(defvar-local herdrel-chat--transcript-end nil
+  "Marker at the end of the transcript, immediately before the prompt.")
 
-(defvar-local herdrel-chat--error nil
-  "Last refresh error text, or nil.")
+(defvar-local herdrel-chat--input-start nil
+  "Marker at the start of the editable input area.")
 
-(defvar-local herdrel-chat--busy nil
-  "Non-nil while a refresh request is in flight.")
+(defvar-local herdrel-chat--rendered-items nil
+  "Transcript items currently rendered in this buffer.")
 
-(defvar-local herdrel-chat--generation 0
-  "Counter marking the newest refresh; stale callbacks are ignored.")
-
-(defvar-local herdrel-chat--timer nil
-  "Repeat timer refreshing this chat buffer, or nil.")
-
-(defun herdrel-chat--shell-quote (text)
-  "Quote TEXT for a POSIX shell."
-  (concat "'" (replace-regexp-in-string "'" "'\\''" text t t) "'"))
-
-(defun herdrel-chat--login-argv (cwd command)
-  "Return argv running COMMAND via the login shell after cd to CWD.
-CWD may be nil or empty to keep Core's working directory."
-  (let ((line (if (and (stringp cwd) (not (string-empty-p cwd)))
-                  (concat "cd " (herdrel-chat--shell-quote cwd) " && " command)
-                command)))
-    (list "sh" "-c"
-          "exec \"${SHELL:-/bin/sh}\" -lc \"$1\" </dev/null"
-          "sh" line)))
-
-(defun herdrel-chat--decode (value)
-  "Decode base64 string VALUE as UTF-8 text, or return nil."
-  (when (stringp value)
-    (condition-case nil
-        (decode-coding-string (base64-decode-string value) 'utf-8)
-      (error nil))))
-
-(defun herdrel-chat--exec-result (result)
-  "Convert machine.exec RESULT plist to a decoded plist, or nil."
-  (when (listp result)
-    (list :code (plist-get result :code)
-          :stdout (herdrel-chat--decode (plist-get result :stdout))
-          :stderr (herdrel-chat--decode (plist-get result :stderr))
-          :timed-out (plist-get result :timed_out))))
-
-(defun herdrel-chat--exec-async (buffer argv callback)
-  "Run ARGV on BUFFER's machine and call CALLBACK with its result.
-CALLBACK receives a decoded plist with :code, :stdout and :stderr, or
-nil when the request failed or timed out."
-  (let ((machine (buffer-local-value 'herdrel-chat--machine buffer))
-        (cwd (buffer-local-value 'herdrel-chat--cwd buffer))
-        (delivered nil))
-    (cl-flet ((deliver (result)
-                (unless delivered
-                  (setq delivered t)
-                  (when (buffer-live-p buffer)
-                    (funcall callback result)))))
-      (condition-case nil
-          (let ((params (list :argv (vconcat argv) :timeout 15)))
-            (when machine (setq params (plist-put params :on machine)))
-            (when cwd (setq params (plist-put params :cwd cwd)))
-            (herdrel-ensure-connected)
-            (herdrel-rpc-async-request
-             herdrel--conn 'machine.exec params
-             :timeout 15
-             :success-fn (lambda (result)
-                           (deliver (herdrel-chat--exec-result result)))
-             :error-fn (lambda (_error) (deliver nil))
-             :timeout-fn (lambda () (deliver nil))))
-        (error (deliver nil))))))
+(defvar-local herdrel-chat--item-markers nil
+  "Markers at the start of each rendered transcript item.")
 
 (defun herdrel-chat--single-line (text)
-  "Return TEXT on one line, or an empty string."
+  "Return TEXT flattened to one line, or an empty string."
   (if (stringp text)
       (replace-regexp-in-string "[\r\n]+" " " (string-trim text) t t)
     ""))
+
+(defun herdrel-chat--terminal-pid (record)
+  "Return the foreground or terminal pid stored on terminal RECORD, or nil."
+  (let ((pid (or (plist-get (plist-get record :foreground) :pid)
+                 (plist-get record :pid))))
+    (and (integerp pid) (> pid 0) pid)))
 
 (defun herdrel-chat--insert-heading (title id)
   "Insert Org heading TITLE tagged with chat item ID."
@@ -188,14 +173,64 @@ nil when the request failed or timed out."
                        (or (plist-get item :text) ""))))
       (_ nil))))
 
-(defun herdrel-chat--status-line ()
-  "Return the status text for the current chat buffer."
-  (let* ((session herdrel-chat--session)
-         (id (and session (plist-get session :id)))
-         (state (and session (plist-get session :state)))
-         (model (and session (plist-get session :model)))
+(defun herdrel-chat--apply-read-only (start end)
+  "Mark buffer text between START and END read-only."
+  (when (< start end)
+    (add-text-properties
+     start end
+     '(read-only t front-sticky (read-only) rear-nonsticky (read-only)))))
+
+(defun herdrel-chat--render-items (buffer items)
+  "Incrementally render ITEMS into chat BUFFER.
+Items that already match the rendered prefix are left untouched."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let* ((old (or herdrel-chat--rendered-items nil))
+             (markers (or herdrel-chat--item-markers nil))
+             (old-len (length old))
+             (new-len (length items))
+             (k 0))
+        (while (and (< k old-len) (< k new-len)
+                    (equal (nth k old) (nth k items)))
+          (setq k (1+ k)))
+        (unless (and (= k old-len) (= k new-len))
+          (let ((modified (buffer-modified-p))
+                (buffer-undo-list t)
+                (inhibit-modification-hooks t)
+                (inhibit-read-only t))
+            (save-excursion
+              (when (< k old-len)
+                (let ((start (marker-position (nth k markers)))
+                      (end (marker-position herdrel-chat--transcript-end)))
+                  (dolist (m (nthcdr k markers))
+                    (set-marker m nil))
+                  (setq markers (cl-subseq markers 0 k))
+                  (delete-region start end)
+                  (set-marker herdrel-chat--transcript-end start)))
+              (goto-char (marker-position herdrel-chat--transcript-end))
+              (let ((tail-start (point))
+                    (new-markers nil))
+                (dolist (item (nthcdr k items))
+                  (push (copy-marker (point)) new-markers)
+                  (herdrel-chat--insert-item item))
+                (setq new-markers (nreverse new-markers))
+                (set-marker herdrel-chat--transcript-end (point))
+                (herdrel-chat--apply-read-only tail-start (point))
+                (setq markers (append markers new-markers))))
+            (setq-local herdrel-chat--rendered-items items)
+            (setq-local herdrel-chat--item-markers markers)
+            (set-buffer-modified-p modified)))))))
+
+(defun herdrel-chat--status-line (session)
+  "Return the status line text for chat SESSION."
+  (let* ((address (herdrel-chat--session-address session))
+         (id (herdrel-chat--session-session-id session))
+         (state (herdrel-chat--session-state session))
+         (model (herdrel-chat--session-model session))
+         (error (herdrel-chat--session-last-error session))
+         (backend (or (herdrel-chat--session-backend session) "chat"))
          (parts (delq nil
-                      (list (concat "fx: " (or herdrel-chat--address "?"))
+                      (list (concat backend ": " (or address "?"))
                             id
                             (and (stringp state)
                                  (not (string-empty-p state))
@@ -203,326 +238,465 @@ nil when the request failed or timed out."
                             (and (stringp model)
                                  (not (string-empty-p model))
                                  model)
-                            (and (not session)
-                                 (not herdrel-chat--error)
+                            (and (null id)
+                                 (null state)
+                                 (not error)
                                  "loading")
-                            herdrel-chat--error))))
+                            error))))
     (mapconcat #'identity parts " · ")))
 
-(defun herdrel-chat--render (buffer items status)
-  "Render ITEMS and STATUS header line in chat BUFFER."
+(defun herdrel-chat--display-items (session)
+  "Return transcript ITEMS for SESSION, or a status placeholder."
+  (or (herdrel-chat--session-items session)
+      (list (list :id "herdrel-chat-status"
+                  :kind 'notice
+                  :text (or (herdrel-chat--session-last-error session)
+                            (herdrel-chat--status-line session))))))
+
+(defun herdrel-chat--view-update (buffer session)
+  "Update chat BUFFER from SESSION without touching its input area."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let ((inhibit-read-only t)
-            (was-end (or (= (point-min) (point-max)) (eobp)))
-            (line (line-number-at-pos)))
-        (erase-buffer)
-        (if (null items)
-            (insert (or status "No fx turns yet.") "\n")
-          (dolist (item items)
-            (herdrel-chat--insert-item item)))
-        (goto-char (point-min))
-        (if was-end
-            (goto-char (point-max))
-          (forward-line (1- line)))
+      (herdrel-chat--render-items buffer (herdrel-chat--display-items session))
+      (let ((status (herdrel-chat--status-line session)))
         (setq-local header-line-format
                     (when (and (stringp status)
                                (not (string-empty-p status)))
-                      (replace-regexp-in-string "%" "%%" status t t)))
+                      (replace-regexp-in-string "%" "%%" status t t)))))))
+
+(defun herdrel-chat--view-init (buffer)
+  "Initialize chat BUFFER with an editable prompt at the bottom."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t)
+            (buffer-undo-list t))
+        (erase-buffer)
+        (insert (propertize "❯ " 'face 'herdrel-chat-prompt
+                            'read-only t
+                            'front-sticky t
+                            'rear-nonsticky t
+                            'field 'herdrel-chat-prompt))
+        (setq-local herdrel-chat--input-start (copy-marker (point)))
+        (setq-local herdrel-chat--transcript-end
+                    (copy-marker (point-min) t))
+        (setq-local herdrel-chat--rendered-items nil)
+        (setq-local herdrel-chat--item-markers nil)
+        (goto-char (marker-position herdrel-chat--input-start))
         (set-buffer-modified-p nil)))))
 
-(defun herdrel-chat--active-p (buffer generation)
-  "Return non-nil when BUFFER is live and still at GENERATION."
-  (and (buffer-live-p buffer)
-       (with-current-buffer buffer
-         (and (equal generation herdrel-chat--generation)
-              herdrel-chat--busy))))
+(defun herdrel-chat--session-visible-p (session)
+  "Return non-nil when at least one view of SESSION is visible."
+  (cl-some (lambda (buffer)
+             (and (buffer-live-p buffer)
+                  (get-buffer-window buffer t)))
+           (herdrel-chat--session-views session)))
 
-(defun herdrel-chat--guard (buffer generation thunk)
-  "Run THUNK for chat BUFFER at GENERATION, reporting any error.
-An error completes the refresh with its message so the buffer never
-stays busy or stuck on an old waiting state."
-  (condition-case err
-      (funcall thunk)
-    (error
-     (when (herdrel-chat--active-p buffer generation)
-       (herdrel-chat--complete buffer generation
-                               (format "fx chat error: %s"
-                                       (error-message-string err))
-                               nil)))))
+(defun herdrel-chat--session-live-p (session)
+  "Return non-nil when SESSION is active, registered and has views."
+  (and session
+       (eq (gethash (herdrel-chat--session-address session)
+                    herdrel-chat--session-table)
+           session)
+       (cl-some #'buffer-live-p (herdrel-chat--session-views session))))
 
-(defun herdrel-chat--complete (buffer generation error items)
-  "Finish a refresh of chat BUFFER at GENERATION with ERROR and ITEMS.
-Render ITEMS on success; on ERROR keep the previous rendering and put
-ERROR into the header line."
-  (when (herdrel-chat--active-p buffer generation)
-    (with-current-buffer buffer
-      (setq-local herdrel-chat--busy nil)
+(defun herdrel-chat--session-ctx (session)
+  "Return the backend context plist for SESSION."
+  (list :address (herdrel-chat--session-address session)
+        :backend (herdrel-chat--session-backend session)
+        :machine (herdrel-chat--session-machine session)
+        :cwd (herdrel-chat--session-cwd session)
+        :pid (herdrel-chat--session-pid session)
+        :ref (herdrel-chat--session-ref session)
+        :tail herdrel-chat-history-tail))
+
+(defun herdrel-chat--session-active-state-p (session)
+  "Return non-nil when SESSION may still produce live updates."
+  (let ((state (herdrel-chat--session-state session)))
+    (or (null state)
+        (member state '("" "working" "unknown")))))
+
+(defun herdrel-chat--session-combine-items (session)
+  "Combine finished and live items of SESSION into its display items."
+  (let* ((finished (or (herdrel-chat--session-finished-items session) nil))
+         (history-len (or (herdrel-chat--session-history-len session) 0))
+         (live-turn (herdrel-chat--session-live-turn session))
+         (live (herdrel-chat--session-live-items session)))
+    (if (and live
+             (integerp live-turn)
+             (> live-turn history-len))
+        (append finished live)
+      finished)))
+
+(defun herdrel-chat--session-notify (session)
+  "Notify every live view of SESSION to update its buffer."
+  (dolist (buffer (herdrel-chat--session-views session))
+    (when (buffer-live-p buffer)
+      (herdrel-chat--view-update buffer session))))
+
+(defun herdrel-chat--cancel-timer-field (session slot)
+  "Cancel SESSION's timer stored in SLOT name and clear the field."
+  (let ((timer (if (eq slot 'poll)
+                   (herdrel-chat--session-poll-timer session)
+                 (herdrel-chat--session-debounce-timer session))))
+    (when (timerp timer)
+      (cancel-timer timer))
+    (if (eq slot 'poll)
+        (setf (herdrel-chat--session-poll-timer session) nil)
+      (setf (herdrel-chat--session-debounce-timer session) nil))))
+
+(defun herdrel-chat--session-stop-live (session)
+  "Stop SESSION's live poll timer."
+  (herdrel-chat--cancel-timer-field session 'poll))
+
+(defun herdrel-chat--session-close (session)
+  "Release SESSION when it has no remaining views."
+  (herdrel-chat--session-cancel-all-timers session)
+  (setf (herdrel-chat--session-generation session)
+        (1+ (or (herdrel-chat--session-generation session) 0))
+        (herdrel-chat--session-in-flight session) nil
+        (herdrel-chat--session-live-in-flight session) nil)
+  (let ((address (herdrel-chat--session-address session)))
+    (when (eq (gethash address herdrel-chat--session-table) session)
+      (remhash address herdrel-chat--session-table))))
+
+(defun herdrel-chat--session-cancel-all-timers (session)
+  "Cancel all timers owned by SESSION."
+  (herdrel-chat--cancel-timer-field session 'poll)
+  (herdrel-chat--cancel-timer-field session 'debounce))
+
+(defun herdrel-chat--session-refresh (session &optional delay)
+  "Refresh SESSION's snapshot after optional DELAY seconds.
+An in-flight fetch sets the pending flag so the newest state is fetched
+again when the current request finishes."
+  (when (herdrel-chat--session-live-p session)
+    (if (and delay (> delay 0))
+        (unless (timerp (herdrel-chat--session-debounce-timer session))
+          (setf (herdrel-chat--session-debounce-timer session)
+                (run-at-time
+                 delay nil
+                 (lambda ()
+                   (setf (herdrel-chat--session-debounce-timer session) nil)
+                   (herdrel-chat--session-refresh session)))))
+      (herdrel-chat--cancel-timer-field session 'debounce)
+      (if (herdrel-chat--session-in-flight session)
+          (setf (herdrel-chat--session-pending-refresh session) t)
+        (herdrel-chat--session-start-fetch session)))))
+
+(defun herdrel-chat--session-force-refresh (session)
+  "Refresh SESSION immediately, ignoring any pending debounce."
+  (herdrel-chat--cancel-timer-field session 'debounce)
+  (when (herdrel-chat--session-live-p session)
+    (if (herdrel-chat--session-in-flight session)
+        (setf (herdrel-chat--session-pending-refresh session) t)
+      (herdrel-chat--session-start-fetch session))))
+
+(defun herdrel-chat--session-start-fetch (session)
+  "Start one asynchronous snapshot fetch for SESSION."
+  (let* ((generation (1+ (herdrel-chat--session-generation session)))
+         (spec (herdrel-chat--session-spec session))
+         (fetch (plist-get spec :fetch)))
+    (setf (herdrel-chat--session-generation session) generation
+          (herdrel-chat--session-in-flight session) t
+          (herdrel-chat--session-pending-refresh session) nil)
+    (condition-case err
+        (if (not (functionp fetch))
+            (herdrel-chat--handle-fetch
+             session generation
+             (list :error "Chat backend has no fetch function"))
+          (funcall fetch (herdrel-chat--session-ctx session)
+                   (lambda (result)
+                     (herdrel-chat--handle-fetch session generation result))))
+      (error
+       (herdrel-chat--handle-fetch
+        session generation
+        (list :error
+              (format "chat refresh failed: %s"
+                      (error-message-string err))))))))
+
+(defun herdrel-chat--session-apply-result (session result)
+  "Apply successful snapshot RESULT to SESSION."
+  (let* ((history-len (or (plist-get result :history-len) 0))
+         (finished-turn (herdrel-chat--session-finished-turn session)))
+    (when (plist-member result :ref)
+      (setf (herdrel-chat--session-ref session) (plist-get result :ref)))
+    (when (plist-member result :session-id)
+      (setf (herdrel-chat--session-session-id session)
+            (plist-get result :session-id)))
+    (when (plist-member result :state)
+      (setf (herdrel-chat--session-state session)
+            (plist-get result :state)))
+    (when (plist-member result :model)
+      (setf (herdrel-chat--session-model session)
+            (plist-get result :model)))
+    (setf (herdrel-chat--session-history-len session) history-len
+          (herdrel-chat--session-finished-items session)
+          (or (plist-get result :items) nil)
+          (herdrel-chat--session-live-turn session) nil
+          (herdrel-chat--session-live-items session) nil
+          (herdrel-chat--session-live-unchanged session) 0)
+    (when (and finished-turn (>= history-len finished-turn))
+      (setf (herdrel-chat--session-finished-turn session) nil))
+    (setf (herdrel-chat--session-items session)
+          (herdrel-chat--session-combine-items session))
+    (unless (herdrel-chat--session-active-state-p session)
+      (setf (herdrel-chat--session-finished-turn session) nil))))
+
+(defun herdrel-chat--handle-fetch (session generation result)
+  "Finish SESSION's fetch at GENERATION with RESULT."
+  (when (and (herdrel-chat--session-live-p session)
+             (eql generation (herdrel-chat--session-generation session))
+             (herdrel-chat--session-in-flight session))
+    (setf (herdrel-chat--session-in-flight session) nil)
+    (let ((error (plist-get result :error)))
       (if error
           (progn
-            (setq-local herdrel-chat--error error)
-            (herdrel-chat--render buffer herdrel-chat--items
-                                  (herdrel-chat--status-line)))
-        (setq-local herdrel-chat--error nil)
-        (setq-local herdrel-chat--items (or items nil))
-        (herdrel-chat--render buffer herdrel-chat--items
-                              (herdrel-chat--status-line))))))
+            (setf (herdrel-chat--session-last-error session)
+                  (if (stringp error) error (format "%s" error)))
+            (herdrel-chat--session-stop-live session)
+            (herdrel-chat--session-notify session)
+            (when (herdrel-chat--session-pending-refresh session)
+              (setf (herdrel-chat--session-pending-refresh session) nil)
+              (herdrel-chat--session-refresh session 0.02)))
+        (setf (herdrel-chat--session-last-error session) nil)
+        (herdrel-chat--session-apply-result session result)
+        (herdrel-chat--session-notify session)
+        (herdrel-chat--session-after-fetch session)))))
 
-(defun herdrel-chat--log-command (id)
-  "Return the shell command tailing fx session ID's log, or nil."
-  (when (stringp id)
-    (let ((safe (replace-regexp-in-string "[^A-Za-z0-9_-]" "" id)))
-      (when (and (not (string-empty-p safe))
-                 (not (string-match-p "[\r\n]" safe)))
-        (format "tail -n 400 \"${FX_HOME:-$HOME/.fx}/sessions/v2/%s/log.jsonl\" 2>/dev/null"
-                safe)))))
+(defun herdrel-chat--session-after-fetch (session)
+  "Start follow-up work for SESSION after a successful snapshot."
+  (cond
+   ((herdrel-chat--session-pending-refresh session)
+    (setf (herdrel-chat--session-pending-refresh session) nil)
+    (herdrel-chat--session-refresh session 0.02))
+   ((and (herdrel-chat--session-active-state-p session)
+         (herdrel-chat--session-finished-turn session))
+    (herdrel-chat--session-stop-live session)
+    (herdrel-chat--session-refresh session herdrel-chat-refresh-interval))
+   ((and (herdrel-chat--session-active-state-p session)
+         (functionp (plist-get (herdrel-chat--session-spec session) :live))
+         (herdrel-chat-backend-capability-p
+          (herdrel-chat--session-spec session) :live-poll))
+    (herdrel-chat--session-schedule-live session 0.15))
+   (t
+    (herdrel-chat--session-stop-live session))))
 
-(defun herdrel-chat--valid-session-id (text)
-  "Return a valid fx session id from TEXT, or nil."
-  (when (stringp text)
-    (let ((id (string-trim text)))
-      (and (not (string-empty-p id))
-           (string-match-p "\\`[A-Za-z0-9_-]+\\'" id)
-           id))))
+(defun herdrel-chat--session-next-live-delay (session unchanged)
+  "Return the next live poll delay for SESSION.
+UNCHANGED non-nil means the last poll produced no new items."
+  (let* ((base (max 0.2 (float herdrel-chat-refresh-interval)))
+         (count (if unchanged
+                    (1+ (or (herdrel-chat--session-live-unchanged session) 0))
+                  0))
+         (delay (* base (expt (max 1.0 (float herdrel-chat-live-poll-backoff))
+                              count)))
+         (max-delay (max base (float herdrel-chat-live-poll-max-interval))))
+    (setf (herdrel-chat--session-live-unchanged session) count)
+    (setq delay (min delay max-delay))
+    (unless (herdrel-chat--session-visible-p session)
+      (setq delay (* delay
+                     (max 1.0 (float herdrel-chat-hidden-poll-factor)))))
+    delay))
 
-(defun herdrel-chat--pid-session-command (pid)
-  "Return the shell command looking up the fx session locked to PID.
-Return nil when PID is not a positive integer."
-  (when (and (integerp pid) (> pid 0))
-    (let ((p (herdrel-chat--shell-quote (number-to-string pid))))
-      (concat
-       "for f in \"${FX_HOME:-$HOME/.fx}/sessions/v2\"/*/lock; do "
-       "[ -f \"$f\" ] || continue; "
-       "p=$(tr -d ' \\n\\r' < \"$f\" 2>/dev/null); "
-       "[ \"$p\" = " p " ] || continue; "
-       "id=${f%/lock}; id=${id##*/}; "
-       "[ -n \"$id\" ] && printf '%s\\n' \"$id\"; break; done"))))
+(defun herdrel-chat--session-schedule-live (session delay)
+  "Schedule one live poll for SESSION after DELAY seconds."
+  (herdrel-chat--session-stop-live session)
+  (when (and (herdrel-chat--session-live-p session)
+             (herdrel-chat--session-active-state-p session)
+             (functionp (plist-get (herdrel-chat--session-spec session) :live))
+             (herdrel-chat-backend-capability-p
+              (herdrel-chat--session-spec session) :live-poll))
+    (setf (herdrel-chat--session-poll-timer session)
+          (run-at-time (max 0.05 delay) nil
+                       #'herdrel-chat--session-live-tick session))))
 
-(defun herdrel-chat--handle-log (buffer generation items history-len result)
-  "Finish chat BUFFER at GENERATION with ITEMS plus live log RESULT.
-HISTORY-LEN is the number of finished turns already in ITEMS; a log turn
-at or below it is finished and is not appended again."
-  (when (herdrel-chat--active-p buffer generation)
-    (let* ((turn (and result
-                      (eql (plist-get result :code) 0)
-                      (herdrel-fx-parse-live-turn
-                       (plist-get result :stdout))))
-           (live (and turn
-                      (> (or (plist-get turn :turn) 0) history-len)
-                      (plist-get turn :items))))
-      (herdrel-chat--complete buffer generation nil
-                              (append items live)))))
+(defun herdrel-chat--session-live-tick (session)
+  "Run one live poll for SESSION when it still needs updates."
+  (setf (herdrel-chat--session-poll-timer session) nil)
+  (when (and (herdrel-chat--session-live-p session)
+             (herdrel-chat--session-active-state-p session)
+             (not (herdrel-chat--session-live-in-flight session)))
+    (cond
+     ((herdrel-chat--session-in-flight session)
+      (herdrel-chat--session-schedule-live session herdrel-chat-refresh-interval))
+     (t
+      (let ((live (plist-get (herdrel-chat--session-spec session) :live))
+            (generation (herdrel-chat--session-generation session)))
+        (when (functionp live)
+          (setf (herdrel-chat--session-live-in-flight session) t)
+          (condition-case nil
+              (funcall live
+                       (herdrel-chat--session-ctx session)
+                       (lambda (result)
+                         (herdrel-chat--handle-live
+                          session generation result)))
+            (error
+             (setf (herdrel-chat--session-live-in-flight session) nil)
+             (herdrel-chat--session-schedule-live
+              session
+              (herdrel-chat--session-next-live-delay session t))))))))))
 
-(defun herdrel-chat--request-live-turn (buffer generation session items history-len)
-  "Request the log turn for fx SESSION into chat BUFFER at GENERATION.
-ITEMS are already parsed finished turns and HISTORY-LEN their count."
-  (let* ((id (plist-get session :id))
-         (cwd (buffer-local-value 'herdrel-chat--cwd buffer))
-         (comment (herdrel-chat--log-command id)))
-    (if (not comment)
-        (herdrel-chat--complete buffer generation nil items)
-      (herdrel-chat--exec-async
-       buffer
-       (herdrel-chat--login-argv cwd comment)
-       (lambda (result)
-         (herdrel-chat--guard
-          buffer generation
-          (lambda ()
-            (herdrel-chat--handle-log
-             buffer generation items history-len result))))))))
-
-(defun herdrel-chat--handle-detail (buffer generation session result)
-  "Handle fx session detail RESULT for chat BUFFER at GENERATION.
-SESSION is the live fx session plist."
-  (when (herdrel-chat--active-p buffer generation)
-    (let ((code (and result (plist-get result :code)))
-          (stdout (and result (plist-get result :stdout)))
-          (stderr (and result (plist-get result :stderr)))
-          (items nil))
-      (cond
-       ((null result)
-        (herdrel-chat--complete buffer generation
-                                "fx session request failed" nil))
-       ((not (eql code 0))
-        (herdrel-chat--complete
-         buffer generation
-         (format "fx session failed: %s"
-                 (or (herdrel-chat--single-line stderr) "unknown error"))
-         nil))
-       (t
-        (let* ((detail (herdrel-fx-parse-detail stdout))
-               (history-len (or (plist-get detail :history-len) 0))
-               (state (plist-get session :state)))
-          (setq items (plist-get detail :items))
-          (if (member state '("working" "unknown" ""))
-              (herdrel-chat--request-live-turn
-               buffer generation session items history-len)
-            (herdrel-chat--complete buffer generation nil items))))))))
-
-(defun herdrel-chat--request-detail (buffer generation session cwd)
-  "Request finished turns for fx SESSION into chat BUFFER at GENERATION.
-CWD is the terminal's working directory."
-  (when (herdrel-chat--active-p buffer generation)
-    (herdrel-chat--exec-async
-     buffer
-     (herdrel-chat--login-argv
-      cwd
-      (format "fx session %s --json --tail %d"
-              (herdrel-chat--shell-quote (plist-get session :id))
-              herdrel-chat-history-tail))
-     (lambda (detail)
-       (herdrel-chat--guard
-        buffer generation
-        (lambda ()
-          (herdrel-chat--handle-detail
-           buffer generation session detail)))))))
-
-(defun herdrel-chat--request-session-pid (buffer generation pid cwd)
-  "Find the fx session locked to PID for chat BUFFER at GENERATION.
-CWD is the terminal's working directory."
-  (let ((command (herdrel-chat--pid-session-command pid)))
-    (if (not command)
-        (herdrel-chat--complete
-         buffer generation
-         (format "Waiting for a live fx session in %s" (or cwd "this directory"))
-         nil)
-      (herdrel-chat--exec-async
-       buffer
-       (herdrel-chat--login-argv cwd command)
-       (lambda (result)
-         (herdrel-chat--guard
-          buffer generation
-          (lambda ()
-            (let ((id (and result
-                           (eql (plist-get result :code) 0)
-                           (herdrel-chat--valid-session-id
-                            (plist-get result :stdout)))))
-              (if (not id)
-                  (herdrel-chat--complete
-                   buffer generation
-                   (format "Waiting for a live fx session in %s"
-                           (or cwd "this directory"))
-                   nil)
-                (let ((session (list :id id :pid pid :state "unknown"
-                                     :model nil :workspace-root cwd
-                                     :updated 0 :agents nil)))
-                  (when (buffer-live-p buffer)
-                    (with-current-buffer buffer
-                      (setq-local herdrel-chat--session session)))
-                  (herdrel-chat--request-detail
-                   buffer generation session cwd)))))))))))
-
-(defun herdrel-chat--handle-live (buffer generation result)
-  "Handle fx live sessions RESULT for chat BUFFER at GENERATION."
-  (when (herdrel-chat--active-p buffer generation)
-    (with-current-buffer buffer
-      (let* ((code (and result (plist-get result :code)))
-             (stdout (and result (plist-get result :stdout)))
-             (stderr (and result (plist-get result :stderr)))
-             (cwd herdrel-chat--cwd)
-             (pid herdrel-chat--terminal-pid))
+(defun herdrel-chat--handle-live (session generation result)
+  "Finish SESSION's live poll at GENERATION with RESULT."
+  (when (and (herdrel-chat--session-live-p session)
+             (eql generation (herdrel-chat--session-generation session))
+             (herdrel-chat--session-live-in-flight session))
+    (setf (herdrel-chat--session-live-in-flight session) nil)
+    (when (and result (not (plist-get result :error)))
+      (let* ((turn (or (plist-get result :turn) 0))
+             (live-items (plist-get result :items))
+             (finished (plist-get result :finished))
+             (history-len (or (herdrel-chat--session-history-len session) 0))
+             (before (herdrel-chat--session-items session)))
+        (setf (herdrel-chat--session-live-turn session) turn
+              (herdrel-chat--session-live-items session) live-items)
         (cond
-         ((null result)
-          (herdrel-chat--complete buffer generation
-                                  "fx request failed" nil))
-         ((not (eql code 0))
-          (herdrel-chat--complete
-           buffer generation
-           (format "fx sessions failed: %s"
-                   (or (herdrel-chat--single-line stderr) "unknown error"))
-           nil))
+         ((and finished (integerp turn) (> turn history-len))
+          (setf (herdrel-chat--session-finished-turn session) turn
+                (herdrel-chat--session-items session)
+                (herdrel-chat--session-combine-items session))
+          (herdrel-chat--session-notify session)
+          (herdrel-chat--session-stop-live session)
+          (herdrel-chat--session-refresh session 0.05))
          (t
-          (let* ((parsed (herdrel-fx-parse-live-response stdout))
-                 (sessions (plist-get parsed :sessions)))
-            (cond
-             ((not parsed)
-              (herdrel-chat--complete
-               buffer generation
-               (format "Unrecognized fx sessions output in %s"
-                       (or cwd "this directory"))
-               nil))
-             ((null sessions)
-              (if (integerp pid)
-                  (herdrel-chat--request-session-pid
-                   buffer generation pid cwd)
-                (herdrel-chat--complete
-                 buffer generation
-                 (format "Waiting for a live fx session in %s"
-                         (or cwd "this directory"))
-                 nil)))
-             (t
-              (let ((session (herdrel-fx-select-session sessions pid cwd)))
-                (setq-local herdrel-chat--session session)
-                (herdrel-chat--request-detail
-                 buffer generation session cwd)))))))))))
+          (setf (herdrel-chat--session-items session)
+                (herdrel-chat--session-combine-items session))
+          (herdrel-chat--session-notify session)
+          (let ((unchanged
+                 (equal before (herdrel-chat--session-items session))))
+            (herdrel-chat--session-schedule-live
+             session
+             (herdrel-chat--session-next-live-delay session unchanged)))))))
+    (unless (and result (not (plist-get result :error)))
+      (herdrel-chat--session-schedule-live
+       session
+       (herdrel-chat--session-next-live-delay session t)))))
 
-(defun herdrel-chat--request-live (buffer generation cwd)
-  "Ask fx for live sessions for chat BUFFER at GENERATION in CWD."
-  (herdrel-chat--exec-async
-   buffer
-   (herdrel-chat--login-argv
-    cwd
-    "fx sessions --live --all --json 2>/dev/null || fx sessions --live --json")
-   (lambda (result)
-     (herdrel-chat--guard
-      buffer generation
-      (lambda ()
-        (herdrel-chat--handle-live buffer generation result))))))
+(defun herdrel-chat--install-hooks ()
+  "Install the Core state hook used by chat sessions."
+  (unless herdrel-chat--hook-installed
+    (setq herdrel-chat--hook-installed t)
+    (add-hook 'herdrel-state-change-hook #'herdrel-chat--on-core-state)))
 
-(defun herdrel-chat--refresh (buffer)
-  "Start an asynchronous refresh of chat BUFFER."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq-local herdrel-chat--busy t)
-      (setq-local herdrel-chat--generation (1+ herdrel-chat--generation))
-      (let ((generation herdrel-chat--generation)
-            (address herdrel-chat--address))
-        (condition-case err
-            (progn
-              (herdrel-ensure-connected)
-              (let ((rec (car (herdrel-terminals :address address))))
-                (if (not rec)
-                    (herdrel-chat--complete
-                     buffer generation "Terminal is no longer known to Core" nil)
-                  (setq-local herdrel-chat--machine
-                              (herdrel-address-machine address))
-                  (setq-local herdrel-chat--cwd (herdrel-terminal-cwd rec))
-                  (setq-local herdrel-chat--terminal-pid
-                              (herdrel-fx-terminal-pid rec))
-                  (herdrel-chat--request-live
-                   buffer generation herdrel-chat--cwd))))
-          (error
-           (herdrel-chat--complete
-            buffer generation
-            (format "fx refresh failed: %s" (error-message-string err))
-            nil)))))))
+(defun herdrel-chat--on-core-state (state reason detail)
+  "React to Core state REASON with DETAIL for chat sessions."
+  (when (and herdrel-chat--hook-installed
+             (eq state herdrel--state))
+    (pcase reason
+      ((or 'snapshot 'missed)
+       (maphash
+        (lambda (_address session)
+          (when (herdrel-chat--session-live-p session)
+            (herdrel-chat--session-refresh session 0.02)))
+        herdrel-chat--session-table))
+      ('disconnected
+       (maphash
+        (lambda (_address session)
+          (herdrel-chat--session-stop-live session))
+        herdrel-chat--session-table))
+      ('event
+       (let* ((address (plist-get detail :terminal))
+              (session (and address
+                            (gethash address herdrel-chat--session-table)))
+              (record (or (plist-get detail :_record)
+                          (and address (herdrel-state-terminal state address))))
+              (type (plist-get detail :type)))
+         (when session
+           (when record
+             (setf (herdrel-chat--session-cwd session)
+                   (herdrel-terminal-cwd record)
+                   (herdrel-chat--session-machine session)
+                   (herdrel-address-machine address)
+                   (herdrel-chat--session-pid session)
+                   (herdrel-chat--terminal-pid record)))
+           (let* ((spec (herdrel-chat--session-spec session))
+                  (handler (plist-get spec :on-core-event))
+                  (event (list :type type :detail detail :record record))
+                  (actions
+                   (if (functionp handler)
+                       (ignore-errors
+                         (funcall handler (herdrel-chat--session-ctx session)
+                                  event))
+                     (when (member type '("status" "turn" "foreground"
+                                          "created" "restarted"))
+                       (list :refresh t
+                             :reset-ref (and (member type '("foreground"
+                                                           "created"
+                                                           "restarted"))
+                                             t))))))
+             (when (plist-get actions :reset-ref)
+               (setf (herdrel-chat--session-ref session) nil))
+             (when (plist-get actions :refresh)
+               (herdrel-chat--session-refresh
+                session herdrel-chat-refresh-debounce)))))))))
 
-(defun herdrel-chat--timer-tick (buffer)
-  "Refresh chat BUFFER from its timer when it is not busy."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (unless herdrel-chat--busy
-        (herdrel-chat--refresh buffer)))))
+(defun herdrel-chat--session-for-terminal (address record)
+  "Return or create the chat session for terminal RECORD at ADDRESS."
+  (or (gethash address herdrel-chat--session-table)
+      (let* ((matched (herdrel-chat-backend-for-terminal record))
+             (backend (car matched))
+             (spec (cdr matched)))
+        (unless matched
+          (user-error "Terminal %s has no registered chat backend" address))
+        (let ((session
+               (herdrel-chat--make-session
+                :address address
+                :backend backend
+                :spec spec
+                :machine (herdrel-address-machine address)
+                :cwd (herdrel-terminal-cwd record)
+                :pid (herdrel-chat--terminal-pid record))))
+          (puthash address session herdrel-chat--session-table)
+          (herdrel-chat--install-hooks)
+          session))))
 
-(defun herdrel-chat--schedule (buffer)
-  "Start the refresh timer for chat BUFFER if not already scheduled."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (unless (timerp herdrel-chat--timer)
-        (setq-local herdrel-chat--timer
-                    (run-at-time herdrel-chat-refresh-interval
-                                 herdrel-chat-refresh-interval
-                                 #'herdrel-chat--timer-tick buffer))))))
+(defun herdrel-chat--view-register (buffer session)
+  "Register chat BUFFER as a view of SESSION."
+  (setf (herdrel-chat--session-views session)
+        (cl-adjoin buffer (herdrel-chat--session-views session))))
+
+(defun herdrel-chat--view-unregister (buffer)
+  "Remove chat BUFFER from its session and close the session if unused."
+  (let ((session herdrel-chat--session))
+    (when session
+      (setf (herdrel-chat--session-views session)
+            (delq buffer (herdrel-chat--session-views session)))
+      (unless (cl-some #'buffer-live-p (herdrel-chat--session-views session))
+        (herdrel-chat--session-close session)))))
 
 (defun herdrel-chat--cleanup ()
-  "Cancel the refresh timer of the current chat buffer."
-  (when (timerp herdrel-chat--timer)
-    (cancel-timer herdrel-chat--timer))
-  (setq-local herdrel-chat--timer nil))
+  "Release chat session state when the current buffer is killed."
+  (herdrel-chat--view-unregister (current-buffer))
+  (when (markerp herdrel-chat--transcript-end)
+    (set-marker herdrel-chat--transcript-end nil))
+  (when (markerp herdrel-chat--input-start)
+    (set-marker herdrel-chat--input-start nil))
+  (dolist (marker herdrel-chat--item-markers)
+    (set-marker marker nil))
+  (setq-local herdrel-chat--transcript-end nil)
+  (setq-local herdrel-chat--input-start nil)
+  (setq-local herdrel-chat--rendered-items nil)
+  (setq-local herdrel-chat--item-markers nil))
+
+(defun herdrel-chat--session-send (session text)
+  "Send TEXT through SESSION's backend or Core `terminal.send'."
+  (let* ((spec (herdrel-chat--session-spec session))
+         (send (plist-get spec :send)))
+    (if (functionp send)
+        (funcall send (herdrel-chat--session-ctx session) text)
+      (herdrel-send-text (herdrel-chat--session-address session) text))))
+
+(defun herdrel-chat--input-text ()
+  "Return the editable input text of the current chat buffer."
+  (let ((start (marker-position herdrel-chat--input-start)))
+    (if start
+        (buffer-substring-no-properties start (point-max))
+      "")))
 
 (defvar herdrel-chat-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map org-mode-map)
+    (define-key map (kbd "C-c C-c") #'herdrel-chat-send)
+    (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
     (define-key map (kbd "g") #'herdrel-chat-refresh)
     (define-key map (kbd "q") #'quit-window)
     map)
@@ -530,62 +704,112 @@ CWD is the terminal's working directory."
 
 ;;;###autoload
 (define-derived-mode herdrel-chat-mode org-mode "Herdr-Chat"
-  "Major mode for an Org view of an fx chat transcript.
-The transcript is read-only and refreshed asynchronously by
-`herdrel-chat-refresh'."
-  (setq-local buffer-read-only t)
+  "Major mode for an Org view of an agent chat transcript.
+The transcript is read-only; the input area at the end is editable.
+Send the input with `herdrel-chat-send' (\\[herdrel-chat-send])."
+  (setq-local buffer-read-only nil)
   (setq-local truncate-lines nil)
   (setq-local herdrel-chat--address nil)
-  (setq-local herdrel-chat--machine nil)
-  (setq-local herdrel-chat--cwd nil)
-  (setq-local herdrel-chat--terminal-pid nil)
   (setq-local herdrel-chat--session nil)
-  (setq-local herdrel-chat--items nil)
-  (setq-local herdrel-chat--error nil)
-  (setq-local herdrel-chat--busy nil)
-  (setq-local herdrel-chat--generation 0)
-  (setq-local herdrel-chat--timer nil)
+  (setq-local herdrel-chat--transcript-end nil)
+  (setq-local herdrel-chat--input-start nil)
+  (setq-local herdrel-chat--rendered-items nil)
+  (setq-local herdrel-chat--item-markers nil)
   (add-hook 'kill-buffer-hook #'herdrel-chat--cleanup nil t))
 
 ;;;###autoload
 (defun herdrel-chat-refresh ()
-  "Refresh the current fx chat buffer from fx's CLI."
+  "Refresh the current chat buffer immediately."
   (interactive)
   (unless (derived-mode-p 'herdrel-chat-mode)
     (user-error "Not in a Herdrel chat buffer"))
-  (herdrel-chat--refresh (current-buffer)))
+  (unless herdrel-chat--session
+    (user-error "Chat buffer is not attached to a session"))
+  (herdrel-chat--session-force-refresh herdrel-chat--session))
+
+;;;###autoload
+(defun herdrel-chat-send ()
+  "Send the editable input at the end of the current chat buffer.
+Clear the input only after the backend accepts the text; on failure,
+keep the text so it can be retried."
+  (interactive)
+  (unless (derived-mode-p 'herdrel-chat-mode)
+    (user-error "Not in a Herdrel chat buffer"))
+  (unless herdrel-chat--session
+    (user-error "Chat buffer is not attached to a session"))
+  (let* ((start (marker-position herdrel-chat--input-start))
+         (text (string-trim-right (herdrel-chat--input-text) "\n")))
+    (unless start
+      (user-error "Chat input area is not initialized"))
+    (when (string-empty-p text)
+      (user-error "Nothing to send"))
+    (condition-case err
+        (herdrel-chat--session-send herdrel-chat--session text)
+      (error
+       (user-error "Send failed: %s" (error-message-string err))))
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t))
+      (delete-region start (point-max))
+      (goto-char start)
+      (set-buffer-modified-p nil))
+    (herdrel-chat--session-refresh herdrel-chat--session 0.15)
+    (message "Sent to %s" herdrel-chat--address)))
+
+;;;###autoload
+(defun herdrel-chat-clear-input ()
+  "Clear the editable input area of the current chat buffer."
+  (interactive)
+  (unless (derived-mode-p 'herdrel-chat-mode)
+    (user-error "Not in a Herdrel chat buffer"))
+  (let ((start (marker-position herdrel-chat--input-start)))
+    (when start
+      (let ((inhibit-read-only t)
+            (buffer-undo-list t))
+        (delete-region start (point-max))
+        (goto-char start)
+        (set-buffer-modified-p nil)))))
 
 ;;;###autoload
 (defun herdrel-chat-open (address)
-  "Open an Org chat view for fx terminal ADDRESS."
+  "Open an Org chat view for terminal ADDRESS."
   (interactive (list (herdrel--current-or-read-terminal
-                      "Chat with fx terminal: " t)))
+                      "Chat with terminal: " t)))
   (herdrel-chat-open-terminal address))
 
 ;;;###autoload
 (defun herdrel-chat-open-terminal (address)
-  "Open or reuse the fx chat buffer for terminal ADDRESS.
+  "Open or reuse the chat buffer for terminal ADDRESS.
 Return the chat buffer."
   (herdrel-ensure-connected)
-  (let ((rec (car (herdrel-terminals :address address))))
-    (unless rec
+  (let ((record (car (herdrel-terminals :address address))))
+    (unless record
       (user-error "Unknown terminal: %s" address))
-    (unless (herdrel-fx-terminal-p rec)
-      (user-error "Terminal %s is not running fx" address))
-    (let* ((name (format "*herdrel-chat: %s*" address))
+    (let* ((matched (herdrel-chat-backend-for-terminal record))
+           (session (herdrel-chat--session-for-terminal address record))
+           (name (format "*herdrel-chat: %s*" address))
            (buffer (get-buffer-create name)))
+      (unless matched
+        (user-error "Terminal %s has no registered chat backend" address))
+      (setf (herdrel-chat--session-machine session)
+            (herdrel-address-machine address)
+            (herdrel-chat--session-cwd session)
+            (herdrel-terminal-cwd record)
+            (herdrel-chat--session-pid session)
+            (herdrel-chat--terminal-pid record))
       (with-current-buffer buffer
         (unless (derived-mode-p 'herdrel-chat-mode)
           (herdrel-chat-mode))
+        (when buffer-read-only
+          (read-only-mode -1))
+        (setq-local buffer-read-only nil)
         (setq-local herdrel-chat--address address)
-        (setq-local herdrel-chat--machine (herdrel-address-machine address))
-        (setq-local herdrel-chat--cwd (herdrel-terminal-cwd rec))
-        (setq-local herdrel-chat--terminal-pid (herdrel-fx-terminal-pid rec))
-        (herdrel-chat--render buffer herdrel-chat--items
-                              (herdrel-chat--status-line)))
+        (setq-local herdrel-chat--session session)
+        (unless (markerp herdrel-chat--transcript-end)
+          (herdrel-chat--view-init buffer))
+        (herdrel-chat--view-register buffer session)
+        (herdrel-chat--view-update buffer session))
       (pop-to-buffer buffer)
-      (herdrel-chat--refresh buffer)
-      (herdrel-chat--schedule buffer)
+      (herdrel-chat--session-refresh session)
       buffer)))
 
 (provide 'herdrel-chat)

@@ -19,7 +19,7 @@
 ;; - `herdrel-ui': terminal/machine list buffers and menus
 ;; - `herdrel-extras': compose, `project.el', bookmarks/desktop, mode-line,
 ;;   TRAMP, file upload, and optional Evil integration
-;; - `herdrel-chat': Org chat view for fx sessions
+;; - `herdrel-chat': Org chat views and the chat backend registry
 ;;
 ;; Autoloaded commands in `herdrel-session', `herdrel-commands', `herdrel-ui' and
 ;; `herdrel-extras' can also be invoked independently without loading this

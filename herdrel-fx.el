@@ -459,8 +459,9 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
 
 (defun herdrel-fx-parse-live-turn (log)
   "Parse fx session log text LOG into the turn currently in progress.
-Return nil when LOG has no item yet, else a plist with :turn and
-:items for the newest turn."
+Return nil when LOG has no item yet, else a plist with :turn, :items
+and :finished for the newest turn.  :finished is non-nil when the log
+contains a turn-end or turn-committed record for that turn."
   (let* ((entries (delq nil
                         (mapcar #'herdrel-fx--log-entry
                                 (split-string (or log "") "\n"))))
@@ -474,9 +475,17 @@ Return nil when LOG has no item yet, else a plist with :turn and
       (let ((in-turn (cl-remove-if-not
                       (lambda (entry)
                         (equal (plist-get entry :turn) turn))
-                      items)))
+                      items))
+            (finished
+             (cl-some
+              (lambda (entry)
+                (and (equal (plist-get entry :turn) turn)
+                     (or (equal (herdrel-fx--str entry :kind) "turn_committed")
+                         (equal (plist-get entry :type) "turn_end"))))
+              entries)))
         (when in-turn
-          (herdrel-fx--live-turn-items in-turn turn))))))
+          (let ((result (herdrel-fx--live-turn-items in-turn turn)))
+            (plist-put result :finished finished)))))))
 
 (defun herdrel-fx--cells-list (head)
   "Return the items of the cons cell list HEAD as a list."

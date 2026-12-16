@@ -27,6 +27,10 @@
         :stderr (base64-encode-string
                  (encode-coding-string (or stderr "") 'utf-8) t)))
 
+(defun herdrel-chat-test--text (buffer)
+  "Return BUFFER contents as a string."
+  (with-current-buffer buffer (buffer-string)))
+
 ;;; Parsing fx output
 
 (ert-deftest herdrel-fx-parse-live-sessions ()
@@ -190,200 +194,259 @@
 
 ;;; Chat rendering and refresh flow
 
-(ert-deftest herdrel-chat-renders-items-as-org ()
-  "Render chat items into a read-only Org buffer."
-  (let ((buffer (generate-new-buffer " *herdrel-chat-render*")))
+(defun herdrel-chat-test--make-session (address &rest args)
+  "Create a test chat session for ADDRESS with ARGS."
+  (let ((session (apply #'herdrel-chat--make-session
+                        :address address
+                        :backend "test"
+                        :spec (list :fetch (lambda (_ctx cb) (funcall cb (list :ok t))))
+                        args)))
+    (puthash address session herdrel-chat--session-table)
+    session))
+
+(ert-deftest herdrel-chat-renders-items-incrementally ()
+  "Render items as Org and only edit changed transcript items."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-render*"))
+        (items (list (list :id "u" :kind 'user :text "run the tests")
+                     (list :id "a" :kind 'agent
+                           :text "```typescript\nconst x: number = 1;\n```\n**done**")
+                     (list :id "t" :kind 'tool :name "shell"
+                           :summary "just test" :state 'running)
+                     (list :id "n" :kind 'notice :text "interrupted"))))
     (unwind-protect
         (with-current-buffer buffer
           (herdrel-chat-mode)
-          (herdrel-chat--render
-           buffer
-           (list (list :id "u" :kind 'user :text "run the tests")
-                 (list :id "a" :kind 'agent
-                       :text "```typescript\nconst x: number = 1;\n```\n**done**")
-                 (list :id "t" :kind 'tool :name "shell"
-                       :summary "just test" :state 'running)
-                 (list :id "n" :kind 'notice :text "interrupted"))
-           "fx: t7 · s1")
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
           (let ((text (buffer-string)))
-            (should (string-match-p "^\\* You$" text))
+            (should (string-match-p "^\* You$" text))
             (should (string-match-p "^run the tests$" text))
-            (should (string-match-p "^\\* Assistant$" text))
+            (should (string-match-p "^\* Assistant$" text))
             (should (string-match-p "^#\\+begin_src typescript$" text))
             (should (string-match-p "^const x: number = 1;$" text))
             (should (string-match-p "^#\\+end_src$" text))
-            (should (string-match-p "^\\*done\\*$" text))
-            (should (string-match-p "^\\*\\* Tool: shell (running)$" text))
+            (should (string-match-p (concat "^" (regexp-quote "*done*") "$") text))
+            (should (string-match-p "^\*\* Tool: shell (running)$" text))
             (should (string-match-p "^: just test$" text))
             (should (string-match-p "^- Note: interrupted$" text)))
-          (should buffer-read-only)
-          (should-not (buffer-modified-p))
-          (should (equal header-line-format "fx: t7 · s1")))
+          ;; Transcript and prompt are read-only; the input area is editable.
+          (should (get-text-property (point-min) 'read-only))
+          (should-not buffer-read-only)
+          (let ((input-start (marker-position herdrel-chat--input-start)))
+            (goto-char input-start)
+            (insert "draft")
+            (should (equal (herdrel-chat--input-text) "draft")))
+          ;; Re-rendering identical items changes neither buffer nor input.
+          (let ((tick (buffer-modified-tick)))
+            (herdrel-chat--render-items buffer items)
+            (should (= tick (buffer-modified-tick)))
+            (should (equal (herdrel-chat--input-text) "draft")))
+          ;; Appending an item keeps the old prefix and the input text.
+          (let ((more (append items (list (list :id "a2" :kind 'agent
+                                               :text "All done.")))))
+            (herdrel-chat--render-items buffer more)
+            (should (string-match-p "All done\\." (buffer-string)))
+            (should (equal (herdrel-chat--input-text) "draft"))
+            ;; Modifying the last item rewrites only that tail.
+            (let ((changed (append items
+                                   (list (list :id "a2" :kind 'agent
+                                               :text "Final answer.")))))
+              (herdrel-chat--render-items buffer changed)
+              (should (string-match-p "Final answer\\." (buffer-string)))
+              (should-not (string-match-p "All done\\." (buffer-string)))
+              (should (equal (herdrel-chat--input-text) "draft"))
+              (should (= (length herdrel-chat--item-markers) 5)))))
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-view-update-renders-status ( )
+  "View updates render items and status in the header line."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-view*"))
+         (session (herdrel-chat-test--make-session
+                   "t7"
+                   :session-id "s1"
+                   :state "working"
+                   :model "m1"
+                   :items (list (list :id "a1" :kind 'agent :text "hi")))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--session session)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--view-update buffer session)
+          (should (string-match-p "\* Assistant" (buffer-string)))
+          (should (string-match-p "hi" (buffer-string)))
+          (should (string-match-p "test: t7" header-line-format))
+          (should (string-match-p "s1" header-line-format))
+          (should (string-match-p "working" header-line-format))
+          (should (string-match-p "m1" header-line-format)))
+      (remhash "t7" herdrel-chat--session-table)
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-refresh-fetches-fx-sessions ()
-  "Follow fx sessions through Core machine.exec, including remote machines."
-  (let* ((buffer (generate-new-buffer " *herdrel-chat-refresh*"))
+  "Follow fx sessions through machine.exec, including remote machines."
+  (let* ((buffer-name " *herdrel-chat-refresh*")
          (record '(:address "box/t7" :state "live"
                    :foreground (:name "fx" :cwd "/work/repo" :pid 3469)))
          (calls nil)
-         (herdrel--conn 'fake))
-    (unwind-protect
-        (progn
-          (with-current-buffer buffer
-            (herdrel-chat-mode)
-            (setq-local herdrel-chat--address "box/t7"))
-          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
-                    ((symbol-function 'herdrel-terminals)
-                     (lambda (&rest _) (list record)))
-                    ((symbol-function 'herdrel-rpc-async-request)
-                     (lambda (_conn method &optional params &rest args)
-                       (should (eq method 'machine.exec))
-                       (should (equal (plist-get params :on) "box"))
-                       (let* ((argv (append (plist-get params :argv) nil))
-                              (cmd (car (last argv))))
-                         (push cmd calls)
-                         (funcall
-                          (plist-get args :success-fn)
-                          (herdrel-chat-test--reply
-                           0
-                           (cond
-                            ((string-match-p "fx sessions --live" cmd)
-                             (herdrel-chat-test--fixture "fx-live.json"))
-                            ((string-match-p "fx session " cmd)
-                             (herdrel-chat-test--fixture "fx-detail.json"))
-                            ((string-match-p "tail -n 400" cmd)
-                             (herdrel-chat-test--fixture "fx-log.jsonl"))
-                            (t (error "Unexpected fx command: %s" cmd)))))))))
+         (herdrel--conn 'fake)
+         (herdrel-chat-refresh-interval 2.0))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-terminals)
+               (lambda (&rest _) (list record)))
+              ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_conn method &optional params &rest args)
+                 (should (eq method 'machine.exec))
+                 (should (equal (plist-get params :on) "box"))
+                 (let* ((argv (append (plist-get params :argv) nil))
+                        (cmd (car (last argv))))
+                   (push cmd calls)
+                   (funcall
+                    (plist-get args :success-fn)
+                    (herdrel-chat-test--reply
+                     0
+                     (cond
+                      ((string-match-p "fx sessions --live" cmd)
+                       (herdrel-chat-test--fixture "fx-live.json"))
+                      ((string-match-p "fx session " cmd)
+                       (herdrel-chat-test--fixture "fx-detail.json"))
+                      ((string-match-p "tail -n 400" cmd)
+                       (herdrel-chat-test--fixture "fx-log.jsonl"))
+                      (t (error "Unexpected fx command: %s" cmd)))))))))
+      (let ((buffer (herdrel-chat-open-terminal "box/t7")))
+        (unwind-protect
             (with-current-buffer buffer
-              (herdrel-chat--refresh buffer)
-              (let ((text (buffer-string)))
-                (should (string-match-p "run the tests" text))
-                (should (string-match-p "All green\\." text))
-                (should (string-match-p "\\*\\* Tool: shell" text))
-                (should (string-match-p "Half a sen" text))
-                (should (string-match-p "WW_3BCVrqX5w" header-line-format))
-                (should (string-match-p "working" header-line-format))
-                (should (string-match-p "deepseek-flash" header-line-format)))
-              (should-not herdrel-chat--busy)
-              (should (equal (mapcar (lambda (cmd)
-                                       (cond
-                                        ((string-match-p "fx sessions --live --all" cmd) 'live)
-                                        ((string-match-p "fx session '" cmd) 'detail)
-                                        ((string-match-p "tail -n 400" cmd) 'tail)))
-                                     (nreverse calls))
-                             '(live detail tail)))
-              (should (cl-every (lambda (cmd)
-                                  (string-match-p "cd '/work/repo' && " cmd))
-                                calls))
-              ;; A failing refresh keeps the previous rendering.
-              (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
-                        ((symbol-function 'herdrel-terminals)
-                         (lambda (&rest _) (list record)))
-                        ((symbol-function 'herdrel-rpc-async-request)
-                         (lambda (_conn _method &optional _params &rest args)
-                           (funcall (plist-get args :success-fn)
-                                    (herdrel-chat-test--reply
-                                     1 "" "permission denied")))))
-                (herdrel-chat--refresh buffer)
-                (should (string-match-p "All green\\." (buffer-string)))
-                (should (string-match-p "fx sessions failed: permission denied"
-                                        header-line-format))))))
-      (kill-buffer buffer))))
+              (let ((session herdrel-chat--session))
+                ;; First snapshot fetches live sessions and detail only.
+                (should (equal (mapcar (lambda (cmd)
+                                         (cond
+                                          ((string-match-p "fx sessions --live --all" cmd) 'live)
+                                          ((string-match-p "fx session '" cmd) 'detail)
+                                          ((string-match-p "tail -n 400" cmd) 'tail)))
+                                       (nreverse calls))
+                               '(live detail)))
+                (should (cl-every (lambda (cmd)
+                                    (string-match-p "cd '/work/repo' && " cmd))
+                                  calls))
+                (let ((text (buffer-string)))
+                  (should (string-match-p "run the tests" text))
+                  (should (string-match-p "All green\\." text))
+                  (should (string-match-p "\*\* Tool: shell" text))
+                  (should (string-match-p "WW_3BCVrqX5w" header-line-format))
+                  (should (string-match-p "working" header-line-format))
+                  (should (string-match-p "deepseek-flash" header-line-format)))
+                ;; Working state schedules a single live poll timer.
+                (should (timerp (herdrel-chat--session-poll-timer session)))
+                (herdrel-chat--session-stop-live session)
+                (herdrel-chat--session-live-tick session)
+                (should (string-match-p "Half a sen" (buffer-string)))
+                ;; A failing refresh keeps the previous rendering.
+                (cl-letf (((symbol-function 'herdrel-rpc-async-request)
+                           (lambda (_conn _method &optional _params &rest args)
+                             (funcall (plist-get args :success-fn)
+                                      (herdrel-chat-test--reply
+                                       1 "" "permission denied")))))
+                  (herdrel-chat-refresh)
+                  (should (string-match-p "All green\\." (buffer-string)))
+                  (should (string-match-p "fx sessions failed: permission denied"
+                                          header-line-format)))
+                (herdrel-chat--session-stop-live session)))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))
+    (should-not (gethash "box/t7" herdrel-chat--session-table))))
 
 (ert-deftest herdrel-chat-refresh-errors-clear-busy ()
-  "An error in a refresh callback clears busy and reports the error."
+  "An error in a refresh callback clears in-flight and reports the error."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-error*"))
          (record '(:address "t7" :state "live"
                    :foreground (:name "fx" :cwd "/work/repo" :pid 3469)))
          (herdrel--conn 'fake))
     (unwind-protect
-        (progn
-          (with-current-buffer buffer
-            (herdrel-chat-mode)
-            (setq-local herdrel-chat--address "t7"))
-          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
-                    ((symbol-function 'herdrel-terminals)
-                     (lambda (&rest _) (list record)))
-                    ((symbol-function 'herdrel-fx-parse-live-response)
-                     (lambda (_out) (error "boom")))
-                    ((symbol-function 'herdrel-rpc-async-request)
-                     (lambda (_conn _method &optional _params &rest args)
-                       (funcall (plist-get args :success-fn)
-                                (herdrel-chat-test--reply 0 "{}")))))
-            (with-current-buffer buffer
-              (herdrel-chat--refresh buffer)
-              (should-not herdrel-chat--busy)
-              (should (string-match-p "fx chat error: boom"
-                                      header-line-format)))))
+        (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                  ((symbol-function 'herdrel-terminals)
+                   (lambda (&rest _) (list record)))
+                  ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b))
+                  ((symbol-function 'herdrel-fx-parse-live-response)
+                   (lambda (_out) (error "boom")))
+                  ((symbol-function 'herdrel-rpc-async-request)
+                   (lambda (_conn _method &optional _params &rest args)
+                     (funcall (plist-get args :success-fn)
+                              (herdrel-chat-test--reply 0 "{}")))))
+          (let ((chat (herdrel-chat-open-terminal "t7")))
+            (unwind-protect
+                (with-current-buffer chat
+                  (should-not (herdrel-chat--session-in-flight herdrel-chat--session))
+                  (should (string-match-p "fx chat error: boom"
+                                          header-line-format)))
+              (kill-buffer chat))))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-refresh-falls-back-to-pid-lock ()
   "Use fx's session lock when the live-session list is empty for the cwd."
-  (let* ((buffer (generate-new-buffer " *herdrel-chat-pid*"))
-         (record '(:address "t7" :state "live"
+  (let* ((record '(:address "t7" :state "live"
                    :foreground (:name "fx" :cwd "/Users/jixiuf" :pid 3469)))
          (calls nil)
          (herdrel--conn 'fake))
-    (unwind-protect
-        (progn
-          (with-current-buffer buffer
-            (herdrel-chat-mode)
-            (setq-local herdrel-chat--address "t7"))
-          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
-                    ((symbol-function 'herdrel-terminals)
-                     (lambda (&rest _) (list record)))
-                    ((symbol-function 'herdrel-rpc-async-request)
-                     (lambda (_conn _method &optional params &rest args)
-                       (let* ((argv (append (plist-get params :argv) nil))
-                              (cmd (car (last argv))))
-                         (push cmd calls)
-                         (funcall
-                          (plist-get args :success-fn)
-                          (herdrel-chat-test--reply
-                           0
-                           (cond
-                            ((string-match-p "fx sessions --live" cmd)
-                             "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}")
-                            ((string-match-p "/sessions/v2.*/lock" cmd)
-                             "WW_3BCVrqX5w\n")
-                            ((string-match-p "fx session " cmd)
-                             (herdrel-chat-test--fixture "fx-detail.json"))
-                            ((string-match-p "tail -n 400" cmd)
-                             (herdrel-chat-test--fixture "fx-log.jsonl"))
-                            (t (error "Unexpected fx command: %s" cmd)))))))))
-            (with-current-buffer buffer
-              (herdrel-chat--refresh buffer)
-              (should (string-match-p "All green\\." (buffer-string)))
-              (should (string-match-p "Half a sen" (buffer-string)))
-              (should (equal herdrel-chat--session
-                             (list :id "WW_3BCVrqX5w" :pid 3469
-                                   :state "unknown" :model nil
-                                   :workspace-root "/Users/jixiuf"
-                                   :updated 0 :agents nil)))
-              (should (equal (mapcar (lambda (cmd)
-                                       (cond
-                                        ((string-match-p "fx sessions --live" cmd) 'live)
-                                        ((string-match-p "/sessions/v2.*/lock" cmd) 'lock)
-                                        ((string-match-p "fx session " cmd) 'detail)
-                                        ((string-match-p "tail -n 400" cmd) 'tail)))
-                                     (nreverse calls))
-                             '(live lock detail tail))))))
-      (kill-buffer buffer))))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-terminals)
+               (lambda (&rest _) (list record)))
+              ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_conn _method &optional params &rest args)
+                 (let* ((argv (append (plist-get params :argv) nil))
+                        (cmd (car (last argv))))
+                   (push cmd calls)
+                   (funcall
+                    (plist-get args :success-fn)
+                    (herdrel-chat-test--reply
+                     0
+                     (cond
+                      ((string-match-p "fx sessions --live" cmd)
+                       "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}")
+                      ((string-match-p "/sessions/v2.*/lock" cmd)
+                       "WW_3BCVrqX5w\n")
+                      ((string-match-p "fx session " cmd)
+                       (herdrel-chat-test--fixture "fx-detail.json"))
+                      ((string-match-p "tail -n 400" cmd)
+                       (herdrel-chat-test--fixture "fx-log.jsonl"))
+                      (t (error "Unexpected fx command: %s" cmd)))))))))
+      (let ((chat (herdrel-chat-open-terminal "t7")))
+        (unwind-protect
+            (with-current-buffer chat
+              (let ((session herdrel-chat--session))
+                (should (string-match-p "All green\\." (buffer-string)))
+                (should (equal (herdrel-chat--session-session-id session)
+                               "WW_3BCVrqX5w"))
+                (should (equal (plist-get (herdrel-chat--session-ref session) :id)
+                               "WW_3BCVrqX5w"))
+                (should (equal (plist-get (herdrel-chat--session-ref session) :state)
+                               "unknown"))
+                (should (equal (mapcar (lambda (cmd)
+                                         (cond
+                                          ((string-match-p "fx sessions --live" cmd) 'live)
+                                          ((string-match-p "/sessions/v2.*/lock" cmd) 'lock)
+                                          ((string-match-p "fx session " cmd) 'detail)
+                                          ((string-match-p "tail -n 400" cmd) 'tail)))
+                                       (nreverse calls))
+                               '(live lock detail)))
+                (herdrel-chat--session-stop-live session)
+                (herdrel-chat--session-live-tick session)
+                (should (string-match-p "Half a sen" (buffer-string)))))
+          (kill-buffer chat))))))
 
 (ert-deftest herdrel-chat-shell-command-quoting ()
   "Quote paths for the login shell wrapper."
-  (should (equal (herdrel-chat--shell-quote "/a b/it's")
+  (should (equal (herdrel-chat-backend-shell-quote "/a b/it's")
                  "'/a b/it'\\''s'"))
-  (should (equal (herdrel-chat--login-argv "/work" "fx sessions")
+  (should (equal (herdrel-chat-backend-login-argv "/work" "fx sessions")
                  (list "sh" "-c"
                        "exec \"${SHELL:-/bin/sh}\" -lc \"$1\" </dev/null"
                        "sh" "cd '/work' && fx sessions")))
-  (should (equal (car (last (herdrel-chat--login-argv nil "fx sessions")))
+  (should (equal (car (last (herdrel-chat-backend-login-argv
+                             nil "fx sessions")))
                  "fx sessions")))
 
 (ert-deftest herdrel-chat-open-checks-terminal ()
-  "Open a chat buffer for fx terminals and reject others."
+  "Open a chat buffer for supported terminals and reject others."
   (let ((record '(:address "t7" :state "live"
                   :foreground (:name "fx" :cwd "/work" :pid 12)))
         (shell '(:address "t8" :state "live"
@@ -395,16 +458,141 @@
                      (list shell)
                    (list record))))
               ((symbol-function 'pop-to-buffer) (lambda (buffer &rest _) buffer))
-              ((symbol-function 'herdrel-chat--refresh) (lambda (_buffer) nil))
-              ((symbol-function 'herdrel-chat--schedule) (lambda (_buffer) nil)))
+              ((symbol-function 'herdrel-chat--session-refresh)
+               (lambda (_session &optional _delay) nil))
+              ((symbol-function 'herdrel-chat--session-force-refresh)
+               (lambda (_session) nil)))
       (let ((buffer (herdrel-chat-open-terminal "t7")))
         (unwind-protect
             (with-current-buffer buffer
               (should (derived-mode-p 'herdrel-chat-mode))
-              (should buffer-read-only)
-              (should (equal herdrel-chat--address "t7")))
+              (should-not buffer-read-only)
+              (should (equal herdrel-chat--address "t7"))
+              (should (markerp herdrel-chat--input-start))
+              (should (markerp herdrel-chat--transcript-end)))
           (kill-buffer buffer)))
       (should-error (herdrel-chat-open-terminal "t8") :type 'user-error))))
+
+(ert-deftest herdrel-chat-send-and-input-protection ()
+  "Send the editable input and keep it on failure."
+  (let* ((sent nil)
+         (fail nil)
+         (buffer (generate-new-buffer " *herdrel-chat-send*"))
+         (session (herdrel-chat-test--make-session
+                   "t7"
+                   :session-id "s1"
+                   :state "idle"
+                   :items (list (list :id "u1" :kind 'user :text "hello")))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-send-text)
+                   (lambda (_address text &optional _force)
+                     (if fail (error "terminal is blocked") (setq sent text)))))
+          (with-current-buffer buffer
+            (herdrel-chat-mode)
+            (setq-local herdrel-chat--session session)
+            (herdrel-chat--view-init buffer)
+            (herdrel-chat--render-items buffer (herdrel-chat--session-items session))
+            (herdrel-chat--view-register buffer session)
+            ;; Empty input is rejected.
+            (should-error (herdrel-chat-send) :type 'user-error)
+            ;; Prompt/transcript protection does not block typing.
+            (goto-char (marker-position herdrel-chat--input-start))
+            (insert "continue\nwith tests\n")
+            (should (equal (herdrel-chat--input-text) "continue\nwith tests\n"))
+            (herdrel-chat-send)
+            (should (equal sent "continue\nwith tests"))
+            (should (equal (herdrel-chat--input-text) ""))
+            (should-not (buffer-modified-p))
+            (should (string-match-p "^\* You$" (buffer-string)))
+            ;; Failure keeps the input text.
+            (goto-char (marker-position herdrel-chat--input-start))
+            (insert "retry me")
+            (setq fail t)
+            (should-error (herdrel-chat-send) :type 'user-error)
+            (should (equal (herdrel-chat--input-text) "retry me"))
+            (should (string-match-p "^\* You$" (buffer-string))))
+          (should (eq (lookup-key herdrel-chat-mode-map (kbd "C-c C-c"))
+                      #'herdrel-chat-send)))
+      (remhash "t7" herdrel-chat--session-table)
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-events-and-live-polling ()
+  "Core events drive snapshots; short polling only runs while working."
+  (let* ((state (list :state "idle"
+                      :items (list (list :id "a1" :kind 'agent :text "finished"))))
+         (live-calls 0)
+         (fetch-calls 0)
+         (buffer (generate-new-buffer " *herdrel-chat-events*"))
+         (record '(:address "t9" :state "live"
+                   :foreground (:name "fake-agent" :cwd "/fake" :pid 42)))
+         (herdrel--state 'fake-core-state)
+         (old-backends herdrel-chat-backends))
+    (let ((spec (list
+                 :match (lambda (rec) (equal (plist-get rec :address) "t9"))
+                 :fetch (lambda (_ctx cb)
+                          (setq fetch-calls (1+ fetch-calls))
+                          (funcall cb
+                                   (list :ok t
+                                         :session-id "fake-1"
+                                         :state (plist-get state :state)
+                                         :model "fake-model"
+                                         :history-len (length (plist-get state :items))
+                                         :items (plist-get state :items))))
+                 :live (lambda (_ctx cb)
+                         (setq live-calls (1+ live-calls))
+                         (funcall cb
+                                  (list :ok t
+                                        :turn 2
+                                        :items (list (list :id "live1" :kind 'agent
+                                                           :text "streaming"))
+                                        :finished nil)))
+                 :on-core-event (lambda (_ctx event)
+                                  (when (equal (plist-get event :type) "status")
+                                    (list :refresh t)))
+                 :capabilities '(:streaming t :live-poll t :event-driven t))))
+      (herdrel-chat-backend-register "fake-agent" spec)
+      (unwind-protect
+          (progn
+            (let ((session (herdrel-chat--session-for-terminal "t9" record)))
+              (with-current-buffer buffer
+                (herdrel-chat-mode)
+                (setq-local herdrel-chat--address "t9")
+                (setq-local herdrel-chat--session session)
+                (herdrel-chat--view-init buffer)
+                (herdrel-chat--view-register buffer session)
+                (herdrel-chat--session-refresh session))
+              (should (= fetch-calls 1))
+              (should (string-match-p "finished" (herdrel-chat-test--text buffer)))
+              ;; Idle sessions have no poll timer.
+              (should-not (herdrel-chat--session-poll-timer session))
+              ;; A Core status event refreshes and starts live polling.
+              (setf (plist-get state :state) "working")
+              (let ((herdrel-chat-refresh-debounce 0))
+                (herdrel-chat--on-core-state
+                 herdrel--state 'event
+                 (list :type "status" :terminal "t9" :_record record)))
+              (should (= fetch-calls 2))
+              (should (timerp (herdrel-chat--session-poll-timer session)))
+              (herdrel-chat--session-stop-live session)
+              (herdrel-chat--session-live-tick session)
+              (should (= live-calls 1))
+              (should (string-match-p "streaming" (herdrel-chat-test--text buffer)))
+              (should (timerp (herdrel-chat--session-poll-timer session)))
+              ;; Idle event stops polling and refreshes the finished turn.
+              (setf (plist-get state :state) "idle"
+                    (plist-get state :items)
+                    (list (list :id "a1" :kind 'agent :text "finished")
+                          (list :id "live1" :kind 'agent :text "streaming")))
+              (let ((herdrel-chat-refresh-debounce 0))
+                (herdrel-chat--on-core-state
+                 herdrel--state 'event
+                 (list :type "status" :terminal "t9" :_record record)))
+              (should-not (herdrel-chat--session-poll-timer session))
+              (should (= fetch-calls 3))
+              (should (string-match-p "streaming" (herdrel-chat-test--text buffer)))))
+        (setq herdrel-chat-backends old-backends)
+        (remhash "t9" herdrel-chat--session-table)
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
 (provide 'herdrel-chat-test)
 ;;; herdrel-chat-test.el ends here
