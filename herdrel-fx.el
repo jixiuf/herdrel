@@ -173,6 +173,17 @@ with a brace after a login shell greeting."
             decoded)))
        (t raw)))))
 
+(defun herdrel-fx-tool-command (arguments)
+  "Return the full command string from tool ARGUMENTS JSON, or nil."
+  (let ((obj (and (stringp arguments) (herdrel-fx--first-object arguments))))
+    (when (listp obj)
+      (cl-some (lambda (key)
+                 (let ((value (plist-get obj (intern (concat ":" key)))))
+                   (and (stringp value)
+                        (not (string-empty-p (string-trim value)))
+                        (string-trim-right value "\n"))))
+               '("command" "cmd")))))
+
 (defun herdrel-fx-tool-summary (arguments name)
   "Return the one-line summary for tool call ARGUMENTS and NAME.
 Parse ARGUMENTS as a JSON object and prefer command, path, query,
@@ -403,6 +414,7 @@ CALL has :name and :arguments-json."
             :kind 'tool
             :name name
             :summary (herdrel-fx-tool-summary arguments name)
+            :command (herdrel-fx-tool-command arguments)
             :input arguments
             :output (plist-get call :output)
             :state 'done))))
@@ -557,6 +569,7 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
                                :call-id call
                                :name name
                                :summary (herdrel-fx-tool-summary arguments name)
+                               :command (herdrel-fx-tool-command arguments)
                                :input arguments
                                :state 'running))))
               (puthash call cell tools)))
