@@ -152,11 +152,16 @@ Each session plist has :id, :pid, :title, :state, :model,
 
 (defun herdrel-fx-select-session (sessions pid cwd)
   "Select an fx session from SESSIONS for terminal PID and CWD.
-Prefer a session whose pid is PID, then one whose workspace root equals
-CWD, then one whose workspace root contains or sits under CWD, then the
-only session, then the most recently updated session.  Return nil only
-when SESSIONS is empty."
+Prefer a session whose pid is PID.  When live sessions report pids and
+none matches PID, return nil so a terminal with no session of its own
+never displays another terminal's transcript.  Without a known pid,
+prefer one whose workspace root equals CWD, then one whose workspace
+root contains or sits under CWD, then the only session, then the most
+recently updated session.  Return nil when SESSIONS is empty."
   (let* ((sessions (delq nil sessions))
+         (known-pids (cl-some (lambda (session)
+                                (integerp (plist-get session :pid)))
+                              sessions))
          (by-pid (and (integerp pid)
                       (cl-find-if (lambda (session)
                                     (eql (plist-get session :pid) pid))
@@ -175,10 +180,11 @@ when SESSIONS is empty."
                               cwd (plist-get session :workspace-root)))
                            sessions))))
     (or by-pid
-        by-dir
-        by-related
-        (and (= (length sessions) 1) (car sessions))
-        (herdrel-fx--latest-session sessions))))
+        (and (not (and (integerp pid) known-pids))
+             (or by-dir
+                 by-related
+                 (and (= (length sessions) 1) (car sessions))
+                 (herdrel-fx--latest-session sessions))))))
 
 (defun herdrel-fx-terminal-pid (record)
   "Return the foreground or terminal pid stored on terminal RECORD, or nil."

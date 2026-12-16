@@ -76,13 +76,16 @@
       (should (equal (plist-get (herdrel-fx-select-session more 99 "/x")
                                 :id)
                      "second"))
-      ;; With no exact match, prefer a related directory, else the newest.
-      (should (equal (plist-get (herdrel-fx-select-session more 42 "/work/repo/sub")
-                                :id)
-                     "WW_3BCVrqX5w"))
-      (should (equal (plist-get (herdrel-fx-select-session more 42 "/nope")
-                                :id)
-                     "WW_3BCVrqX5w"))
+      ;; Known pids must match: another terminal's session is never reused.
+      (should-not (herdrel-fx-select-session more 42 "/work/repo/sub"))
+      (should-not (herdrel-fx-select-session more 42 "/nope"))
+      ;; Sessions without pids fall back to cwd/newest.
+      (let ((pidless (list (list :id "old" :pid nil
+                                 :workspace-root "/work/repo"))))
+        (should (equal (plist-get (herdrel-fx-select-session
+                                   pidless 42 "/work/repo/sub")
+                                  :id)
+                       "old")))
       (should-not (herdrel-fx-select-session nil 42 "/nope")))))
 
 (ert-deftest herdrel-fx-items-from-history ()
@@ -441,8 +444,8 @@
                 (should (string-match-p "Half a sen" (buffer-string)))))
           (kill-buffer chat))))))
 
-(ert-deftest herdrel-chat-waits-and-retries-for-live-session ()
-  "A waiting result schedules a bounded retry and records waiting state."
+(ert-deftest herdrel-chat-empty-fx-session-shows-empty-chat ()
+  "A fresh fx terminal with no session yet opens an empty, usable chat."
   (let* ((record '(:address "t7" :state "live"
                    :foreground (:name "fx" :cwd "/Users/jixiuf/vmacs"
                                  :pid 3469)))
@@ -452,8 +455,6 @@
               ((symbol-function 'herdrel-terminals)
                (lambda (&rest _) (list record)))
               ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b))
-              ((symbol-function 'herdrel-chat--session-visible-p)
-               (lambda (_session) t))
               ((symbol-function 'herdrel-rpc-async-request)
                (lambda (_conn _method &optional params &rest args)
                  (let ((cmd (car (last (append (plist-get params :argv) nil)))))
@@ -473,17 +474,54 @@
             (with-current-buffer chat
               (let ((session herdrel-chat--session))
                 (should (equal calls 2))
-                (should (herdrel-chat--session-waiting session))
-                (should (string-match-p "Waiting for a live fx session"
-                                        (or (herdrel-chat--session-last-error
-                                             session)
-                                            "")))
-                (should (string-match-p "Waiting for a live fx session"
-                                        (buffer-string)))
-                (should (eql (herdrel-chat--session-waiting-attempts session)
-                             1))
-                (should (timerp (herdrel-chat--session-debounce-timer
-                                 session)))))
+                (should (herdrel-chat--session-no-session session))
+                (should-not (herdrel-chat--session-last-error session))
+                (should-not (string-match-p "Waiting for a live fx session"
+                                            (buffer-string)))
+                (should (string-match-p "no session yet" header-line-format))
+                (should (equal (buffer-string) "❯ "))
+                (should-not (timerp (herdrel-chat--session-poll-timer
+                                     session)))
+                (should-not (timerp (herdrel-chat--session-debounce-timer
+                                     session)))))
+          (herdrel-chat--session-cancel-all-timers
+           (with-current-buffer chat herdrel-chat--session))
+          (kill-buffer chat))))))
+
+(ert-deftest herdrel-chat-empty-fx-terminal-does-not-reuse-other-session ()
+  "A fresh fx terminal in the same directory does not show another pid's chat."
+  (let* ((record '(:address "t7" :state "live"
+                   :foreground (:name "fx" :cwd "/work/repo" :pid 9999)))
+         (live-json (concat
+                     "{\"kind\":\"live_sessions\",\"count\":1,\"sessions\":[{"
+                     "\"id\":\"other\",\"title\":\"other\","
+                     "\"workspace_root\":\"/work/repo\","
+                     "\"saved_model\":\"m\",\"state\":\"idle\","
+                     "\"pid\":3469,\"created_at_ms\":1,\"updated_at_ms\":2,"
+                     "\"agents\":[]}]}"))
+         (herdrel--conn 'fake))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-terminals)
+               (lambda (&rest _) (list record)))
+              ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_conn _method &optional params &rest args)
+                 (let ((cmd (car (last (append (plist-get params :argv) nil)))))
+                   (funcall
+                    (plist-get args :success-fn)
+                    (herdrel-chat-test--reply
+                     0
+                     (cond
+                      ((string-match-p "fx sessions --live" cmd) live-json)
+                      (t (error "Unexpected fx command: %s" cmd)))))))))
+      (let ((chat (herdrel-chat-open-terminal "t7")))
+        (unwind-protect
+            (with-current-buffer chat
+              (let ((session herdrel-chat--session))
+                (should (herdrel-chat--session-no-session session))
+                (should-not (herdrel-chat--session-session-id session))
+                (should-not (string-match-p "other" (buffer-string)))
+                (should (string-match-p "no session yet" header-line-format))))
           (herdrel-chat--session-cancel-all-timers
            (with-current-buffer chat herdrel-chat--session))
           (kill-buffer chat))))))
