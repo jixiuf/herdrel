@@ -211,6 +211,7 @@ pasting, so this should stay well above that limit."
        (let ((name (or (plist-get item :name) "tool"))
              (summary (plist-get item :summary))
              (command (plist-get item :command))
+             (language (or (plist-get item :command-language) "sh"))
              (state (plist-get item :state))
              (input (plist-get item :input))
              (output (plist-get item :output)))
@@ -223,7 +224,7 @@ pasting, so this should stay well above that limit."
          (if (and (stringp command)
                   (string-match-p "\n" (string-trim command)))
              (progn
-               (insert "#+begin_src sh\n")
+               (insert (format "#+begin_src %s\n" language))
                (dolist (line (split-string
                               (string-trim command "\n")
                               "\n"))

@@ -162,6 +162,29 @@
             (should-not (string-match-p "^: cd /tmp" text))))
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-renders-multiline-command-language ()
+  "Choose the source block language from the command interpreter."
+  (let* ((cmd "python3 - <<'PY'\nprint('ok')\nPY")
+         (args (json-encode (list (cons 'command cmd))))
+         (item (herdrel-fx--call-item
+                "t" (list :name "shell" :arguments-json args)))
+         (buffer (generate-new-buffer " *herdrel-chat-cmd-lang*")))
+    (should (equal (herdrel-fx-tool-command-language cmd) "python"))
+    (should (equal (herdrel-fx-tool-command-language "FOO=1 node app.js") "js"))
+    (should (equal (herdrel-fx-tool-command-language
+                    "cd /tmp && git status")
+                   "sh"))
+    (should (equal (plist-get item :command-language) "python"))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer (list item))
+          (let ((text (buffer-string)))
+            (should (string-match-p "#\\+begin_src python" text))
+            (should (string-match-p "^print('ok')$" text))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-renders-tool-output-when-enabled ()
   "Render tool output as an escaped Org example block only when enabled."
   (let ((buffer (generate-new-buffer " *herdrel-chat-tool-output*"))
