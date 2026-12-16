@@ -114,35 +114,71 @@ url, pattern and cmd; fall back to NAME."
                 :workspace-root (herdrel-fx--str session :workspace_root)
                 :agents (herdrel-fx--subagents (plist-get session :agents))))))))
 
+(defun herdrel-fx-parse-live-response (out)
+  "Parse `fx sessions --live --json' output OUT into a response plist.
+Return a plist with :ok t and the session list in :sessions when OUT
+is a live_sessions object (the list may be nil), or nil when OUT is
+not recognizable."
+  (let* ((obj (herdrel-fx--first-object out))
+         (sessions (and (listp obj) (plist-get obj :sessions))))
+    (when (and (listp obj)
+               (equal (plist-get obj :kind) "live_sessions")
+               (listp sessions))
+      (list :ok t :sessions (delq nil (mapcar #'herdrel-fx--live-session sessions))))))
+
 (defun herdrel-fx-parse-live (out)
   "Parse `fx sessions --live --json' output OUT into session plists.
 Each session plist has :id, :pid, :title, :state, :model,
-:workspace-root and :agents."
-  (let* ((obj (herdrel-fx--first-object out))
-         (sessions (and (listp obj) (plist-get obj :sessions))))
-    (when (listp sessions)
-      (delq nil (mapcar #'herdrel-fx--live-session sessions)))))
+:workspace-root, :updated and :agents."
+  (plist-get (herdrel-fx-parse-live-response out) :sessions))
+
+(defun herdrel-fx--dir-related-p (dir other)
+  "Return non-nil when normalized DIR and OTHER are equal or nested."
+  (let ((a (herdrel-fx--normalize-dir dir))
+        (b (herdrel-fx--normalize-dir other)))
+    (when (and a b)
+      (or (equal a b)
+          (string-prefix-p (file-name-as-directory a) b)
+          (string-prefix-p (file-name-as-directory b) a)))))
+
+(defun herdrel-fx--latest-session (sessions)
+  "Return the most recently updated session in SESSIONS."
+  (let ((sorted (copy-sequence sessions)))
+    (setq sorted (sort sorted
+                       (lambda (a b)
+                         (> (or (plist-get a :updated) 0)
+                            (or (plist-get b :updated) 0)))))
+    (car sorted)))
 
 (defun herdrel-fx-select-session (sessions pid cwd)
   "Select an fx session from SESSIONS for terminal PID and CWD.
-Prefer a session whose pid is PID, then one whose workspace root matches
-CWD, then the only session when there is exactly one.  Return nil when
-no unambiguous session can be found."
+Prefer a session whose pid is PID, then one whose workspace root equals
+CWD, then one whose workspace root contains or sits under CWD, then the
+only session, then the most recently updated session.  Return nil only
+when SESSIONS is empty."
   (let* ((sessions (delq nil sessions))
          (by-pid (and (integerp pid)
                       (cl-find-if (lambda (session)
                                     (eql (plist-get session :pid) pid))
-                                  sessions))))
+                                  sessions)))
+         (by-dir (and cwd
+                      (cl-find-if
+                       (lambda (session)
+                         (equal (herdrel-fx--normalize-dir
+                                 (plist-get session :workspace-root))
+                                (herdrel-fx--normalize-dir cwd)))
+                       sessions)))
+         (by-related (and cwd
+                          (cl-find-if
+                           (lambda (session)
+                             (herdrel-fx--dir-related-p
+                              cwd (plist-get session :workspace-root)))
+                           sessions))))
     (or by-pid
-        (let ((dir (herdrel-fx--normalize-dir cwd)))
-          (and dir
-               (cl-find-if
-                (lambda (session)
-                  (equal (herdrel-fx--normalize-dir
-                          (plist-get session :workspace-root))
-                         dir))
-                sessions)))
-        (and (= (length sessions) 1) (car sessions)))))
+        by-dir
+        by-related
+        (and (= (length sessions) 1) (car sessions))
+        (herdrel-fx--latest-session sessions))))
 
 (defun herdrel-fx-terminal-pid (record)
   "Return the foreground or terminal pid stored on terminal RECORD, or nil."
@@ -151,8 +187,11 @@ no unambiguous session can be found."
     (and (integerp pid) (> pid 0) pid)))
 
 (defun herdrel-fx--argv-program (argv)
-  "Return the basename of the first string in ARGV, or nil."
-  (let ((first (and (sequencep argv) (> (length argv) 0) (aref argv 0))))
+  "Return the basename of the first string in ARGV, or nil.
+ARGV may be a vector or a list."
+  (let ((first (cond
+                ((vectorp argv) (and (> (length argv) 0) (aref argv 0)))
+                ((consp argv) (car argv)))))
     (and (stringp first) (not (string-empty-p first))
          (file-name-nondirectory first))))
 

@@ -238,6 +238,19 @@ nil when the request failed or timed out."
          (and (equal generation herdrel-chat--generation)
               herdrel-chat--busy))))
 
+(defun herdrel-chat--guard (buffer generation thunk)
+  "Run THUNK for chat BUFFER at GENERATION, reporting any error.
+An error completes the refresh with its message so the buffer never
+stays busy or stuck on an old waiting state."
+  (condition-case err
+      (funcall thunk)
+    (error
+     (when (herdrel-chat--active-p buffer generation)
+       (herdrel-chat--complete buffer generation
+                               (format "fx chat error: %s"
+                                       (error-message-string err))
+                               nil)))))
+
 (defun herdrel-chat--complete (buffer generation error items)
   "Finish a refresh of chat BUFFER at GENERATION with ERROR and ITEMS.
 Render ITEMS on success; on ERROR keep the previous rendering and put
@@ -287,8 +300,10 @@ ITEMS are the already parsed finished turns."
        buffer
        (herdrel-chat--login-argv cwd comment)
        (lambda (result)
-         (when (herdrel-chat--active-p buffer generation)
-           (herdrel-chat--handle-log buffer generation items result)))))))
+         (herdrel-chat--guard
+          buffer generation
+          (lambda ()
+            (herdrel-chat--handle-log buffer generation items result))))))))
 
 (defun herdrel-chat--handle-detail (buffer generation session result)
   "Handle fx session detail RESULT for chat BUFFER at GENERATION.
@@ -334,24 +349,37 @@ SESSION is the live fx session plist."
                    (or (herdrel-chat--single-line stderr) "unknown error"))
            nil))
          (t
-          (let ((session (herdrel-fx-select-session
-                          (herdrel-fx-parse-live stdout) pid cwd)))
-            (if (not session)
-                (herdrel-chat--complete
-                 buffer generation
-                 "Waiting for an fx session for this terminal" nil)
-              (setq-local herdrel-chat--session session)
-              (herdrel-chat--exec-async
-               buffer
-               (herdrel-chat--login-argv
-                cwd
-                (format "fx session %s --json --tail %d"
-                        (herdrel-chat--shell-quote (plist-get session :id))
-                        herdrel-chat-history-tail))
-               (lambda (detail)
-                 (when (herdrel-chat--active-p buffer generation)
-                   (herdrel-chat--handle-detail
-                    buffer generation session detail))))))))))))
+          (let* ((parsed (herdrel-fx-parse-live-response stdout))
+                 (sessions (plist-get parsed :sessions)))
+            (cond
+             ((not parsed)
+              (herdrel-chat--complete
+               buffer generation
+               (format "Unrecognized fx sessions output in %s"
+                       (or cwd "this directory"))
+               nil))
+             ((null sessions)
+              (herdrel-chat--complete
+               buffer generation
+               (format "Waiting for a live fx session in %s"
+                       (or cwd "this directory"))
+               nil))
+             (t
+              (let ((session (herdrel-fx-select-session sessions pid cwd)))
+                (setq-local herdrel-chat--session session)
+                (herdrel-chat--exec-async
+                 buffer
+                 (herdrel-chat--login-argv
+                  cwd
+                  (format "fx session %s --json --tail %d"
+                          (herdrel-chat--shell-quote (plist-get session :id))
+                          herdrel-chat-history-tail))
+                 (lambda (detail)
+                   (herdrel-chat--guard
+                    buffer generation
+                    (lambda ()
+                      (herdrel-chat--handle-detail
+                       buffer generation session detail)))))))))))))))
 
 (defun herdrel-chat--request-live (buffer generation cwd)
   "Ask fx for live sessions for chat BUFFER at GENERATION in CWD."
@@ -359,8 +387,10 @@ SESSION is the live fx session plist."
    buffer
    (herdrel-chat--login-argv cwd "fx sessions --live --json")
    (lambda (result)
-     (when (herdrel-chat--active-p buffer generation)
-       (herdrel-chat--handle-live buffer generation result)))))
+     (herdrel-chat--guard
+      buffer generation
+      (lambda ()
+        (herdrel-chat--handle-live buffer generation result))))))
 
 (defun herdrel-chat--refresh (buffer)
   "Start an asynchronous refresh of chat BUFFER."
@@ -370,7 +400,7 @@ SESSION is the live fx session plist."
       (setq-local herdrel-chat--generation (1+ herdrel-chat--generation))
       (let ((generation herdrel-chat--generation)
             (address herdrel-chat--address))
-        (condition-case nil
+        (condition-case err
             (progn
               (herdrel-ensure-connected)
               (let ((rec (car (herdrel-terminals :address address))))
@@ -386,7 +416,9 @@ SESSION is the live fx session plist."
                    buffer generation herdrel-chat--cwd))))
           (error
            (herdrel-chat--complete
-            buffer generation "Cannot connect to Herdr Core" nil)))))))
+            buffer generation
+            (format "fx refresh failed: %s" (error-message-string err))
+            nil)))))))
 
 (defun herdrel-chat--timer-tick (buffer)
   "Refresh chat BUFFER from its timer when it is not busy."
