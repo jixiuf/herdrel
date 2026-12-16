@@ -109,7 +109,7 @@
                  (lambda (item) (eq (plist-get item :kind) 'tool))
                  items))
          (assistant (car (last items))))
-    (should (eql (plist-get turn :turn) 2))
+    (should (eql (plist-get turn :turn) 4))
     (should (equal (mapcar (lambda (item) (plist-get item :kind)) items)
                    '(agent tool tool agent)))
     (should (equal (plist-get (car items) :text) "Looking at it."))
@@ -316,6 +316,59 @@
               (should-not herdrel-chat--busy)
               (should (string-match-p "fx chat error: boom"
                                       header-line-format)))))
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-refresh-falls-back-to-pid-lock ()
+  "Use fx's session lock when the live-session list is empty for the cwd."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-pid*"))
+         (record '(:address "t7" :state "live"
+                   :foreground (:name "fx" :cwd "/Users/jixiuf" :pid 3469)))
+         (calls nil)
+         (herdrel--conn 'fake))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (herdrel-chat-mode)
+            (setq-local herdrel-chat--address "t7"))
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel-terminals)
+                     (lambda (&rest _) (list record)))
+                    ((symbol-function 'herdrel-rpc-async-request)
+                     (lambda (_conn _method &optional params &rest args)
+                       (let* ((argv (append (plist-get params :argv) nil))
+                              (cmd (car (last argv))))
+                         (push cmd calls)
+                         (funcall
+                          (plist-get args :success-fn)
+                          (herdrel-chat-test--reply
+                           0
+                           (cond
+                            ((string-match-p "fx sessions --live" cmd)
+                             "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}")
+                            ((string-match-p "/sessions/v2.*/lock" cmd)
+                             "WW_3BCVrqX5w\n")
+                            ((string-match-p "fx session " cmd)
+                             (herdrel-chat-test--fixture "fx-detail.json"))
+                            ((string-match-p "tail -n 400" cmd)
+                             (herdrel-chat-test--fixture "fx-log.jsonl"))
+                            (t (error "Unexpected fx command: %s" cmd)))))))))
+            (with-current-buffer buffer
+              (herdrel-chat--refresh buffer)
+              (should (string-match-p "All green\\." (buffer-string)))
+              (should (string-match-p "Half a sen" (buffer-string)))
+              (should (equal herdrel-chat--session
+                             (list :id "WW_3BCVrqX5w" :pid 3469
+                                   :state "unknown" :model nil
+                                   :workspace-root "/Users/jixiuf"
+                                   :updated 0 :agents nil)))
+              (should (equal (mapcar (lambda (cmd)
+                                       (cond
+                                        ((string-match-p "fx sessions --live" cmd) 'live)
+                                        ((string-match-p "/sessions/v2.*/lock" cmd) 'lock)
+                                        ((string-match-p "fx session " cmd) 'detail)
+                                        ((string-match-p "tail -n 400" cmd) 'tail)))
+                                     (nreverse calls))
+                             '(live lock detail tail))))))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-shell-command-quoting ()

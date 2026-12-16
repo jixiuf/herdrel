@@ -330,17 +330,24 @@ CALL has :name and :arguments-json."
               items))
       (nreverse items))))
 
+(defun herdrel-fx-parse-detail (out)
+  "Return the fx detail plist parsed from `fx session --json' output OUT.
+The plist has :items and :history-len."
+  (let* ((obj (herdrel-fx--first-object out))
+         (history (and (listp obj) (plist-get obj :history)))
+         (items (when (listp history)
+                  (cl-loop
+                   for entry in history
+                   for index from 0
+                   when (listp entry)
+                   append (herdrel-fx--turn-items entry index)))))
+    (list :items items
+          :history-len (or (herdrel-fx--int obj :history_len) 0))))
+
 (defun herdrel-fx-items (out)
   "Return chat items parsed from `fx session <id> --json' output OUT.
 Each item is a plist with :id, :kind and kind-specific keys."
-  (let* ((obj (herdrel-fx--first-object out))
-         (history (and (listp obj) (plist-get obj :history))))
-    (when (listp history)
-      (cl-loop
-       for entry in history
-       for index from 0
-       when (listp entry)
-       append (herdrel-fx--turn-items entry index)))))
+  (plist-get (herdrel-fx-parse-detail out) :items))
 
 (defun herdrel-fx--log-entry (line)
   "Parse one JSON log LINE into a plist, or nil."
