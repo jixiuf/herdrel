@@ -1,7 +1,7 @@
-{"kind":"item","turn":1,"type":"assistant","data":{"text":"Finished."}}
-{"kind":"item","seq":1,"turn":2,"type":"assistant","data":{"text":"Looking at it."}}
-{"kind":"item","seq":2,"turn":2,"type":"tool_running","data":{"call_id":"c1","tool_name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"git status\"}"}}
-{"kind":"item","seq":3,"turn":2,"type":"tool_result","data":{"call_id":"c1","status":"ok"}}
-{"kind":"item","seq":4,"turn":2,"type":"tool_running","data":{"call_id":"c2","tool_name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"just test\"}"}}
-{"kind":"item","seq":5,"turn":2,"type":"assistant_running","data":{"text":"Half a sen"}}
-{"kind":"turn_started","turn":3}
+{"kind":"item","turn":3,"type":"assistant","data":{"text":"Finished."}}
+{"kind":"item","seq":1,"turn":4,"type":"assistant","data":{"text":"Looking at it."}}
+{"kind":"item","seq":2,"turn":4,"type":"tool_running","data":{"call_id":"c1","tool_name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"git status\"}"}}
+{"kind":"item","seq":3,"turn":4,"type":"tool_result","data":{"call_id":"c1","status":"ok"}}
+{"kind":"item","seq":4,"turn":4,"type":"tool_running","data":{"call_id":"c2","tool_name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"just test\"}"}}
+{"kind":"item","seq":5,"turn":4,"type":"assistant_running","data":{"text":"Half a sen"}}
+{"kind":"turn_started","turn":5}
