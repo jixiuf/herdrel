@@ -512,7 +512,12 @@
             (should (equal (herdrel-chat--input-text) "retry me"))
             (should (string-match-p "^\* You$" (buffer-string))))
           (should (eq (lookup-key herdrel-chat-mode-map (kbd "C-c C-c"))
-                      #'herdrel-chat-send)))
+                      #'herdrel-chat-send))
+          (should (eq (lookup-key herdrel-chat-mode-map
+                                  [remap revert-buffer])
+                      #'herdrel-chat-refresh))
+          (should-not (lookup-key herdrel-chat-mode-map (kbd "g")))
+          (should-not (lookup-key herdrel-chat-mode-map (kbd "q"))))
       (remhash "t7" herdrel-chat--session-table)
       (kill-buffer buffer))))
 

@@ -697,8 +697,7 @@ UNCHANGED non-nil means the last poll produced no new items."
     (set-keymap-parent map org-mode-map)
     (define-key map (kbd "C-c C-c") #'herdrel-chat-send)
     (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
-    (define-key map (kbd "g") #'herdrel-chat-refresh)
-    (define-key map (kbd "q") #'quit-window)
+    (define-key map [remap revert-buffer] #'herdrel-chat-refresh)
     map)
   "Keymap for `herdrel-chat-mode'.")
 
@@ -718,8 +717,10 @@ Send the input with `herdrel-chat-send' (\\[herdrel-chat-send])."
   (add-hook 'kill-buffer-hook #'herdrel-chat--cleanup nil t))
 
 ;;;###autoload
-(defun herdrel-chat-refresh ()
-  "Refresh the current chat buffer immediately."
+(defun herdrel-chat-refresh (&optional _ignore-auto _noconfirm _preserve-modes)
+  "Refresh the current chat buffer immediately.
+Optional arguments IGNORE-AUTO, NOCONFIRM and PRESERVE-MODES are
+accepted for `revert-buffer' remapping."
   (interactive)
   (unless (derived-mode-p 'herdrel-chat-mode)
     (user-error "Not in a Herdrel chat buffer"))
