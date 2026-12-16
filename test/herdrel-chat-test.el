@@ -820,6 +820,41 @@
       (remhash "t7" herdrel-chat--session-table)
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-backend-open-close-lifecycle ()
+  "Backend :open and :close receive the session context around its lifetime."
+  (let* ((address "t-lifecycle")
+         (record (list :address address :state "live"
+                       :foreground (list :name "fake-agent" :cwd "/fake" :pid 42)))
+         (events nil)
+         (buffer-name (format "*herdrel-chat: %s*" address))
+         (old-backends herdrel-chat-backends)
+         (herdrel--conn 'fake))
+    (let ((spec (list
+                 :match (lambda (rec) (equal (plist-get rec :address) address))
+                 :fetch (lambda (_ctx cb)
+                          (funcall cb (list :ok t :state "idle"
+                                            :items nil :history-len 0)))
+                 :open (lambda (ctx) (push (list :open (plist-get ctx :address))
+                                           events))
+                 :close (lambda (ctx) (push (list :close (plist-get ctx :address))
+                                            events)))))
+      (herdrel-chat-backend-register "lifecycle-agent" spec)
+      (unwind-protect
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel-terminals)
+                     (lambda (&rest _) (list record)))
+                    ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b)))
+            (let ((chat (herdrel-chat-open-terminal address)))
+              (should (equal (nreverse events) '( (:open "t-lifecycle") )))
+              (kill-buffer chat)
+              (should (equal (nreverse events)
+                             '((:open "t-lifecycle")
+                               (:close "t-lifecycle"))))))
+        (setq herdrel-chat-backends old-backends)
+        (remhash address herdrel-chat--session-table)
+        (when (get-buffer buffer-name)
+          (kill-buffer buffer-name))))))
+
 (ert-deftest herdrel-chat-events-and-live-polling ()
   "Core events drive snapshots; short polling only runs while working."
   (let* ((state (list :state "idle"

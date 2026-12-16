@@ -25,12 +25,14 @@
 (defvar herdrel-chat-backends nil
   "Alist of (NAME . SPEC) chat backends.
 SPEC is a plist with :match, :fetch, optional :live,
-:on-core-event, :send, :keys, :prompt, :answer and :capabilities
-functions/values.  :send receives (CTX TEXT ON-SUCCESS ON-ERROR
-ON-TIMEOUT); :keys receives (CTX KEYS ON-SUCCESS ON-ERROR ON-TIMEOUT).
-:prompt receives (CTX RECORD) and returns a structured blocked prompt
-plist or nil.  :answer receives (CTX ANSWER ON-SUCCESS ON-ERROR
-ON-TIMEOUT), where ANSWER has :prompt, :selected numbers and :text.")
+:on-core-event, :send, :keys, :prompt, :answer, :open, :close and
+:capabilities functions/values.  :open and :close receive CTX when a
+session is opened or released.  :send receives (CTX TEXT ON-SUCCESS
+ON-ERROR ON-TIMEOUT); :keys receives (CTX KEYS ON-SUCCESS ON-ERROR
+ON-TIMEOUT).  :prompt receives (CTX RECORD) and returns a structured
+blocked prompt plist or nil.  :answer receives (CTX ANSWER ON-SUCCESS
+ON-ERROR ON-TIMEOUT), where ANSWER has :prompt, :selected numbers and
+:text.")
 
 (defun herdrel-chat-backend-register (name spec)
   "Register chat backend NAME with SPEC.
