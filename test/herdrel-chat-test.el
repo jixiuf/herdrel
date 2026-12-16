@@ -204,6 +204,14 @@
     (puthash address session herdrel-chat--session-table)
     session))
 
+(defun herdrel-chat-test--complete-fetch (session result)
+  "Simulate a completed fetch of SESSION with RESULT."
+  (setf (herdrel-chat--session-generation session)
+        (1+ (herdrel-chat--session-generation session))
+        (herdrel-chat--session-in-flight session) t)
+  (herdrel-chat--handle-fetch
+   session (herdrel-chat--session-generation session) result))
+
 (ert-deftest herdrel-chat-renders-items-incrementally ()
   "Render items as Org and only edit changed transcript items."
   (let ((buffer (generate-new-buffer " *herdrel-chat-render*"))
@@ -705,6 +713,89 @@
       (herdrel-chat--session-cancel-all-timers session)
       (remhash address herdrel-chat--session-table)
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest herdrel-chat-catches-up-missing-final-turn ()
+  "Keep live output and retry when detail lags behind a finished turn."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-catchup*"))
+         (address "t-catchup")
+         (session (herdrel-chat-test--make-session
+                   address :session-id "s1" :state "working"
+                   :items (list (list :id "a1" :kind 'agent :text "first")
+                                (list :id "a2" :kind 'agent :text "second")))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--address address)
+          (setq-local herdrel-chat--session session)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--view-register buffer session)
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "working"
+                 :history-len 2
+                 :items (list (list :id "a1" :kind 'agent :text "first")
+                              (list :id "a2" :kind 'agent :text "second"))))
+          ;; A live turn is streaming while detail is still at two turns.
+          (setf (herdrel-chat--session-live-turn session) 3
+                (herdrel-chat--session-live-items session)
+                (list (list :id "live3" :kind 'agent :text "Half final"))
+                (herdrel-chat--session-items session)
+                (herdrel-chat--session-combine-items session))
+          (herdrel-chat--session-notify session)
+          (should (string-match-p "Half final" (buffer-string)))
+          ;; Completion event fetches detail before turn 3 is committed.
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "idle"
+                 :history-len 2
+                 :items (list (list :id "a1" :kind 'agent :text "first")
+                              (list :id "a2" :kind 'agent :text "second"))))
+          (should (string-match-p "Half final" (buffer-string)))
+          (should (equal (herdrel-chat--session-finished-turn session) 3))
+          (should-not (herdrel-chat--session-fresh-p session))
+          (should (timerp (herdrel-chat--session-debounce-timer session)))
+          (herdrel-chat--session-cancel-all-timers session)
+          ;; Catch-up detail now includes the committed turn.
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "idle"
+                 :history-len 3
+                 :items (list (list :id "a1" :kind 'agent :text "first")
+                              (list :id "a2" :kind 'agent :text "second")
+                              (list :id "final3" :kind 'agent
+                                    :text "Final answer."))))
+          (should (string-match-p "Final answer\\." (buffer-string)))
+          (should-not (string-match-p "Half final" (buffer-string)))
+          (should-not (herdrel-chat--session-finished-turn session))
+          (should (herdrel-chat--session-fresh-p session))
+          ;; A completion event's verification refresh keeps content stale
+          ;; until the verification fetch completes.
+          (setf (herdrel-chat--session-verify-needed session) t)
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "idle"
+                 :history-len 3
+                 :items (list (list :id "a1" :kind 'agent :text "first")
+                              (list :id "a2" :kind 'agent :text "second")
+                              (list :id "final3" :kind 'agent
+                                    :text "Final answer."))))
+          (should (herdrel-chat--session-stale session))
+          (should-not (herdrel-chat--session-verify-needed session))
+          (should (timerp (herdrel-chat--session-debounce-timer session)))
+          (herdrel-chat--session-cancel-all-timers session)
+          (setf (herdrel-chat--session-verify-pending session) nil)
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "idle"
+                 :history-len 3
+                 :items (list (list :id "a1" :kind 'agent :text "first")
+                              (list :id "a2" :kind 'agent :text "second")
+                              (list :id "final3" :kind 'agent
+                                    :text "Final answer."))))
+          (should (herdrel-chat--session-fresh-p session)))
+      (herdrel-chat--session-cancel-all-timers session)
+      (remhash address herdrel-chat--session-table)
+      (kill-buffer buffer))))
 
 (provide 'herdrel-chat-test)
 ;;; herdrel-chat-test.el ends here

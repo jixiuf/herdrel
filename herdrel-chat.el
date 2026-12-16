@@ -65,6 +65,26 @@ Smaller values read faster from large sessions."
   :type 'number
   :group 'herdrel)
 
+(defcustom herdrel-chat-catchup-delay 0.3
+  "Initial delay in seconds before retrying a missing committed turn."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-catchup-max-delay 2.0
+  "Maximum delay in seconds between missing-turn catch-up retries."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-catchup-max-attempts 8
+  "Maximum catch-up retries for a turn missing from backend detail."
+  :type 'integer
+  :group 'herdrel)
+
+(defcustom herdrel-chat-completion-verify-delay 0.5
+  "Seconds before one verification refresh after a completion event."
+  :type 'number
+  :group 'herdrel)
+
 (defface herdrel-chat-prompt
   '((t :inherit font-lock-keyword-face))
   "Face for the chat input prompt."
@@ -78,10 +98,20 @@ Smaller values read faster from large sessions."
   session-id state model history-len finished-items
   live-turn live-items finished-turn items
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
-  poll-timer debounce-timer views last-error (loaded nil) (stale t))
+  poll-timer debounce-timer views last-error (loaded nil) (stale t)
+  (catchup-attempts 0) verify-needed verify-pending)
 
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
+
+;; Reloading this file may redefine the session struct.  Drop old
+;; sessions so existing buffers reattach instead of hitting stale slots.
+(when (boundp 'herdrel-chat--session-table)
+  (maphash (lambda (_address session)
+             (ignore-errors
+               (herdrel-chat--session-cancel-all-timers session)))
+           herdrel-chat--session-table))
+(setq herdrel-chat--session-table (make-hash-table :test #'equal))
 
 (defvar herdrel-chat--hook-installed nil
   "Non-nil once the Core state hook has been installed.")
@@ -467,18 +497,32 @@ again when the current request finishes."
              (list :error "Chat backend has no fetch function"))
           (funcall fetch (herdrel-chat--session-ctx session)
                    (lambda (result)
-                     (herdrel-chat--handle-fetch session generation result))))
+                     (condition-case err
+                         (herdrel-chat--handle-fetch
+                          session generation result)
+                       (error
+                        (herdrel-chat--handle-callback-error
+                         session generation err nil))))))
       (error
-       (herdrel-chat--handle-fetch
-        session generation
-        (list :error
-              (format "chat refresh failed: %s"
-                      (error-message-string err))))))))
+       (condition-case err
+           (herdrel-chat--handle-fetch
+            session generation
+            (list :error
+                  (format "chat refresh failed: %s"
+                          (error-message-string err))))
+         (error
+          (herdrel-chat--handle-callback-error
+           session generation err nil)))))))
 
 (defun herdrel-chat--session-apply-result (session result)
   "Apply successful snapshot RESULT to SESSION."
   (let* ((history-len (or (plist-get result :history-len) 0))
-         (finished-turn (herdrel-chat--session-finished-turn session)))
+         (old-live-turn (herdrel-chat--session-live-turn session))
+         (old-live-items (herdrel-chat--session-live-items session))
+         (finished-turn (herdrel-chat--session-finished-turn session))
+         (keep-live (and old-live-turn old-live-items
+                         (> old-live-turn history-len)))
+         (active nil))
     (when (plist-member result :ref)
       (setf (herdrel-chat--session-ref session) (plist-get result :ref)))
     (when (plist-member result :session-id)
@@ -490,18 +534,45 @@ again when the current request finishes."
     (when (plist-member result :model)
       (setf (herdrel-chat--session-model session)
             (plist-get result :model)))
+    (setq active (herdrel-chat--session-active-state-p session))
     (setf (herdrel-chat--session-history-len session) history-len
           (herdrel-chat--session-finished-items session)
-          (or (plist-get result :items) nil)
-          (herdrel-chat--session-live-turn session) nil
-          (herdrel-chat--session-live-items session) nil
-          (herdrel-chat--session-live-unchanged session) 0)
+          (or (plist-get result :items) nil))
     (when (and finished-turn (>= history-len finished-turn))
-      (setf (herdrel-chat--session-finished-turn session) nil))
-    (setf (herdrel-chat--session-items session)
-          (herdrel-chat--session-combine-items session))
-    (unless (herdrel-chat--session-active-state-p session)
-      (setf (herdrel-chat--session-finished-turn session) nil))))
+      (setq finished-turn nil)
+      (setf (herdrel-chat--session-catchup-attempts session) 0))
+    (if keep-live
+        (progn
+          (unless active
+            (setq finished-turn
+                  (if finished-turn
+                      (max finished-turn old-live-turn)
+                    old-live-turn))))
+      (when (and old-live-turn
+                 (or (null old-live-items)
+                     (>= history-len old-live-turn)))
+        (setf (herdrel-chat--session-live-turn session) nil
+              (herdrel-chat--session-live-items session) nil
+              (herdrel-chat--session-live-unchanged session) 0)))
+    (setf (herdrel-chat--session-finished-turn session) finished-turn
+          (herdrel-chat--session-items session)
+          (herdrel-chat--session-combine-items session))))
+
+(defun herdrel-chat--handle-callback-error (session generation error live-p)
+  "Report callback ERROR for SESSION at GENERATION.
+LIVE-P non-nil means the failing callback was a live poll."
+  (when (and (herdrel-chat--session-live-p session)
+             (or live-p
+                 (eql generation
+                      (herdrel-chat--session-generation session))))
+    (if live-p
+        (setf (herdrel-chat--session-live-in-flight session) nil)
+      (setf (herdrel-chat--session-in-flight session) nil))
+    (setf (herdrel-chat--session-last-error session)
+          (format "chat update error: %s" (error-message-string error))
+          (herdrel-chat--session-stale session) t)
+    (herdrel-chat--session-stop-live session)
+    (herdrel-chat--session-notify session)))
 
 (defun herdrel-chat--handle-fetch (session generation result)
   "Finish SESSION's fetch at GENERATION with RESULT."
@@ -522,13 +593,42 @@ again when the current request finishes."
               (herdrel-chat--session-refresh session 0.02)))
         (setf (herdrel-chat--session-last-error session) nil)
         (herdrel-chat--session-apply-result session result)
-        (let ((pending (herdrel-chat--session-pending-refresh session)))
-          (setf (herdrel-chat--session-loaded session) t
-                (herdrel-chat--session-stale session) pending))
-        (herdrel-chat--session-notify session)
-        (unless (herdrel-chat--session-pending-refresh session)
-          (herdrel-chat--maybe-mark-seen-for-session session))
+        (let* ((pending (herdrel-chat--session-pending-refresh session))
+               (catchup (herdrel-chat--session-finished-turn session))
+               (verify (and (not pending) (not catchup)
+                            (herdrel-chat--session-verify-needed session))))
+          (setf (herdrel-chat--session-loaded session) t)
+          (cond
+           (pending
+            (setf (herdrel-chat--session-stale session) t))
+           (catchup
+            (setf (herdrel-chat--session-stale session) t
+                  (herdrel-chat--session-verify-needed session) nil))
+           (verify
+            (setf (herdrel-chat--session-stale session) t
+                  (herdrel-chat--session-verify-needed session) nil
+                  (herdrel-chat--session-verify-pending session) t))
+           (t
+            (setf (herdrel-chat--session-stale session) nil)))
+          (herdrel-chat--session-notify session)
+          (unless (or pending catchup verify)
+            (herdrel-chat--maybe-mark-seen-for-session session)))
         (herdrel-chat--session-after-fetch session)))))
+
+(defun herdrel-chat--session-schedule-catchup (session)
+  "Schedule a bounded retry for a finished turn missing from detail."
+  (let ((attempts (or (herdrel-chat--session-catchup-attempts session) 0)))
+    (if (>= attempts herdrel-chat-catchup-max-attempts)
+        (progn
+          (setf (herdrel-chat--session-finished-turn session) nil
+                (herdrel-chat--session-catchup-attempts session) 0)
+          (herdrel-chat--session-stop-live session))
+      (let ((delay (min herdrel-chat-catchup-max-delay
+                        (* herdrel-chat-catchup-delay
+                           (expt 2 attempts)))))
+        (setf (herdrel-chat--session-catchup-attempts session)
+              (1+ attempts))
+        (herdrel-chat--session-refresh session delay)))))
 
 (defun herdrel-chat--session-after-fetch (session)
   "Start follow-up work for SESSION after a successful snapshot."
@@ -536,10 +636,13 @@ again when the current request finishes."
    ((herdrel-chat--session-pending-refresh session)
     (setf (herdrel-chat--session-pending-refresh session) nil)
     (herdrel-chat--session-refresh session 0.02))
-   ((and (herdrel-chat--session-active-state-p session)
-         (herdrel-chat--session-finished-turn session))
+   ((herdrel-chat--session-finished-turn session)
     (herdrel-chat--session-stop-live session)
-    (herdrel-chat--session-refresh session herdrel-chat-refresh-interval))
+    (herdrel-chat--session-schedule-catchup session))
+   ((herdrel-chat--session-verify-pending session)
+    (setf (herdrel-chat--session-verify-pending session) nil)
+    (herdrel-chat--session-stop-live session)
+    (herdrel-chat--session-refresh session herdrel-chat-completion-verify-delay))
    ((and (herdrel-chat--session-active-state-p session)
          (functionp (plist-get (herdrel-chat--session-spec session) :live))
          (herdrel-chat-backend-capability-p
@@ -591,22 +694,28 @@ UNCHANGED non-nil means the last poll produced no new items."
             (generation (herdrel-chat--session-generation session)))
         (when (functionp live)
           (setf (herdrel-chat--session-live-in-flight session) t)
-          (condition-case nil
+          (condition-case err
               (funcall live
                        (herdrel-chat--session-ctx session)
                        (lambda (result)
-                         (herdrel-chat--handle-live
-                          session generation result)))
+                         (condition-case err
+                             (herdrel-chat--handle-live
+                              session generation result)
+                           (error
+                            (herdrel-chat--handle-callback-error
+                             session generation err t)))))
             (error
-             (setf (herdrel-chat--session-live-in-flight session) nil)
+             (herdrel-chat--handle-callback-error
+              session generation err t)
              (herdrel-chat--session-schedule-live
               session
               (herdrel-chat--session-next-live-delay session t))))))))))
 
-(defun herdrel-chat--handle-live (session generation result)
-  "Finish SESSION's live poll at GENERATION with RESULT."
+(defun herdrel-chat--handle-live (session _generation result)
+  "Finish SESSION's live poll with RESULT.
+The live poll result is accepted even if a snapshot fetch bumped the
+session generation while it was in flight."
   (when (and (herdrel-chat--session-live-p session)
-             (eql generation (herdrel-chat--session-generation session))
              (herdrel-chat--session-live-in-flight session))
     (setf (herdrel-chat--session-live-in-flight session) nil)
     (when (and result (not (plist-get result :error)))
@@ -620,6 +729,7 @@ UNCHANGED non-nil means the last poll produced no new items."
         (cond
          ((and finished (integerp turn) (> turn history-len))
           (setf (herdrel-chat--session-finished-turn session) turn
+                (herdrel-chat--session-catchup-attempts session) 0
                 (herdrel-chat--session-stale session) t
                 (herdrel-chat--session-items session)
                 (herdrel-chat--session-combine-items session))
@@ -700,8 +810,17 @@ UNCHANGED non-nil means the last poll produced no new items."
                                              t))))))
              (when (plist-get actions :reset-ref)
                (setf (herdrel-chat--session-ref session) nil))
+             (when (and record
+                        (member type '("status" "turn"))
+                        (let ((raw (herdrel-terminal-field record 'raw-status)))
+                          (and (stringp raw)
+                               (not (string-empty-p raw))
+                               (not (member raw '("working" "blocked" "error"))))))
+               (setf (herdrel-chat--session-verify-needed session) t))
              (when (plist-get actions :refresh)
                (setf (herdrel-chat--session-stale session) t)
+               (when (herdrel-chat--session-in-flight session)
+                 (setf (herdrel-chat--session-pending-refresh session) t))
                (herdrel-chat--session-refresh
                 session herdrel-chat-refresh-debounce)))))))))
 
@@ -800,9 +919,15 @@ accepted for `revert-buffer' remapping."
   (interactive)
   (unless (derived-mode-p 'herdrel-chat-mode)
     (user-error "Not in a Herdrel chat buffer"))
-  (unless herdrel-chat--session
-    (user-error "Chat buffer is not attached to a session"))
-  (herdrel-chat--session-force-refresh herdrel-chat--session))
+  (cond
+   ((herdrel-chat--session-live-p herdrel-chat--session)
+    (herdrel-chat--session-force-refresh herdrel-chat--session))
+   ((and herdrel-chat--address
+         (herdrel-connected-p)
+         (herdrel-terminals :address herdrel-chat--address))
+    (herdrel-chat-open-terminal herdrel-chat--address))
+   (t
+    (user-error "Chat buffer is not attached to a live session"))))
 
 ;;;###autoload
 (defun herdrel-chat-send ()
