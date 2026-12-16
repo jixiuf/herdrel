@@ -1086,7 +1086,7 @@
 
 (ert-deftest herdrel-chat-parses-blocked-question ()
   "Parse fx blocked question and permission status messages."
-  (let ((q (herdrel-chat--parse-blocked-message
+  (let ((q (herdrel-fx-parse-blocked-message
             "Q1 of 3: Which branch? [1] main [2] dev [3] Other (free text)")))
     (should (equal (plist-get q :place) '(1 3)))
     (should (equal (plist-get q :prompt) "Which branch?"))
@@ -1097,15 +1097,16 @@
                            (plist-get q :options))
                    '("main" "dev" "Other (free text)")))
     (should (plist-get (nth 2 (plist-get q :options)) :freeform))
-    (should-not (plist-get (car (plist-get q :options)) :freeform)))
-  (let ((p (herdrel-chat--parse-blocked-message
+    (should-not (plist-get (car (plist-get q :options)) :freeform))
+    (should (plist-get q :multi)))
+  (let ((p (herdrel-fx-parse-blocked-message
             "shell.run git push [1] Yes [2] No")))
     (should-not (plist-get p :place))
     (should (equal (plist-get p :prompt) "shell.run git push"))
     (should (equal (mapcar (lambda (o) (plist-get o :label))
                            (plist-get p :options))
                    '("Yes" "No")))
-    (should-not (herdrel-chat--blocked-multi-p p))))
+    (should-not (plist-get p :multi))))
 
 (ert-deftest herdrel-chat-blocked-prompt-and-force-send ()
   "Render blocked choices as checkboxes, toggle them, and answer."
@@ -1119,8 +1120,12 @@
          (items (list (list :id "a1" :kind 'agent :text "working")))
          (rpc-calls nil)
          (buffer (generate-new-buffer " *herdrel-chat-blocked*"))
-         (session (herdrel-chat-test--make-session
-                   address :session-id "s1" :state "idle" :items items))
+         (session (let ((s (herdrel-chat-test--make-session
+                            address :session-id "s1" :state "idle" :items items)))
+                    (setf (herdrel-chat--session-spec s)
+                          (herdrel-chat-backend-get "fx")
+                          (herdrel-chat--session-backend s) "fx")
+                    s))
          (herdrel--state state)
          (herdrel--conn 'fake))
     (puthash address record (herdrel-state-terminals state))

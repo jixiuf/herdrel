@@ -225,6 +225,78 @@ error string when parsing output failed."
                            (format "fx chat error: %s"
                                    (error-message-string err)))))))))))
 
+(defun herdrel-chat-fx--prompt (_ctx record)
+  "Return a structured blocked prompt for RECORD, or nil."
+  (let* ((status (and record (plist-get record :status)))
+         (state (and (listp status) (plist-get status :state)))
+         (kind (and (listp status) (plist-get status :kind)))
+         (kind (and (stringp kind) (not (string-empty-p kind)) kind))
+         (msg (and (listp status)
+                   (or (plist-get status :msg)
+                       (plist-get status :title)
+                       "")))
+         (msg (if (stringp msg) msg "")))
+    (when (equal state "blocked")
+      (let* ((parsed (herdrel-fx-parse-blocked-message msg))
+             (options (plist-get parsed :options)))
+        (list :key (concat (or kind "") "\0" msg)
+              :title (or kind "blocked")
+              :place (plist-get parsed :place)
+              :prompt (plist-get parsed :prompt)
+              :options options
+              :multi (and (plist-get parsed :multi) t)
+              :message msg)))))
+
+(defun herdrel-chat-fx--answer-plan (answer)
+  "Return an execution plan for blocked ANSWER, or signal `user-error'."
+  (let* ((info (plist-get answer :prompt))
+         (options (plist-get info :options))
+         (selected (or (plist-get answer :selected) nil))
+         (chosen (cl-remove-if-not
+                  (lambda (option)
+                    (memql (plist-get option :number) selected))
+                  options))
+         (freeform (cl-find-if (lambda (option)
+                                 (plist-get option :freeform))
+                               options))
+         (text (string-trim (or (plist-get answer :text) ""))))
+    (cond
+     ((and (= (length chosen) 1)
+           (null (plist-get (car chosen) :freeform))
+           (string-empty-p text))
+      (list :keys (list (number-to-string
+                         (plist-get (car chosen) :number)))))
+     ((null freeform)
+      (user-error "This blocked prompt only accepts one of its choices"))
+     (t
+      (let* ((labels (delq nil
+                           (mapcar (lambda (option)
+                                     (unless (plist-get option :freeform)
+                                       (plist-get option :label)))
+                                   chosen)))
+             (parts (append labels
+                            (unless (string-empty-p text) (list text))))
+             (reply (string-join parts "\n")))
+        (when (string-empty-p reply)
+          (user-error "Select a choice or type an answer"))
+        (list :keys (list (number-to-string
+                           (plist-get freeform :number)))
+              :text reply))))))
+
+(defun herdrel-chat-fx--answer
+    (ctx answer on-success on-error on-timeout)
+  "Answer blocked prompt ANSWER for CTX using fx's key/free-text protocol."
+  (let ((plan (herdrel-chat-fx--answer-plan answer)))
+    (herdrel-chat-backend-send-keys-async
+     ctx (plist-get plan :keys)
+     (lambda (result)
+       (let ((reply (plist-get plan :text)))
+         (if reply
+             (herdrel-chat-backend-send-text-async
+              ctx reply on-success on-error on-timeout t)
+           (funcall on-success result))))
+     on-error on-timeout)))
+
 (defun herdrel-chat-fx--on-core-event (_ctx event)
   "Return refresh actions for fx on Core EVENT.
 CTX is ignored; fx re-resolves its live session on refresh."
@@ -240,6 +312,8 @@ CTX is ignored; fx re-resolves its live session on refresh."
  (list :match #'herdrel-fx-terminal-p
        :fetch #'herdrel-chat-fx--fetch
        :live #'herdrel-chat-fx--live
+       :prompt #'herdrel-chat-fx--prompt
+       :answer #'herdrel-chat-fx--answer
        :on-core-event #'herdrel-chat-fx--on-core-event
        :capabilities '(:streaming t :live-poll t :event-driven t)))
 

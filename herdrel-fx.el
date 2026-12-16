@@ -64,6 +64,49 @@ with a brace after a login shell greeting."
       (unless (string-empty-p clean)
         clean))))
 
+(defun herdrel-fx-parse-blocked-message (message)
+  "Parse fx blocked MESSAGE into place, prompt and options.
+Return a plist (:place (CURRENT COUNT) :prompt STRING :options LIST
+:multi BOOL).  Each option is a plist (:number N :label TEXT
+:freeform BOOL)."
+  (let ((text (if (stringp message)
+                  (replace-regexp-in-string "[\r\n]+" " "
+                                            (string-trim message) t t)
+                ""))
+        (place nil))
+    (when (string-match "\\`Q\\([0-9]+\\) of \\([0-9]+\\): \\(.*\\)\\'"
+                        text)
+      (setq place (list (string-to-number (match-string 1 text))
+                        (string-to-number (match-string 2 text)))
+            text (match-string 3 text)))
+    (let ((first (string-match "\\[[0-9]+\\] " text)))
+      (if (not first)
+          (list :place place :prompt (string-trim text)
+                :options nil :multi nil)
+        (let ((prompt (string-trim (substring text 0 first)))
+              (rest (substring text first))
+              (options nil))
+          (while (string-match "\\`\\[\\([0-9]+\\)\\] " rest)
+            (let* ((number (string-to-number (match-string 1 rest)))
+                   (after (substring rest (match-end 0)))
+                   (next (string-match " \\[[0-9]+\\] " after))
+                   (label (string-trim (if next
+                                           (substring after 0 next)
+                                         after))))
+              (push (list :number number
+                          :label label
+                          :freeform (and (string-match-p "(free text)" label) t))
+                    options)
+              (setq rest (if next (substring after (1+ next)) ""))))
+          (setq options (nreverse options))
+          (list :place place
+                :prompt prompt
+                :options options
+                :multi (and (cl-some (lambda (option)
+                                       (plist-get option :freeform))
+                                     options)
+                            t)))))))
+
 (defun herdrel-fx--normalize-dir (path)
   "Return PATH without a trailing slash, or nil when not a string."
   (when (and (stringp path) (not (string-empty-p path)))
