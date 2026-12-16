@@ -57,12 +57,12 @@ with a brace after a login shell greeting."
      (t nil))))
 
 (defun herdrel-fx--one-line (text)
-  "Return the first nonempty line of TEXT, trimmed and truncated."
+  "Return the first nonempty line of TEXT, trimmed."
   (when (and (stringp text) (not (string-blank-p text)))
     (let* ((line (car (split-string (string-trim text) "\n")))
            (clean (string-trim (or line ""))))
       (unless (string-empty-p clean)
-        (if (> (length clean) 160) (substring clean 0 160) clean)))))
+        clean))))
 
 (defun herdrel-fx--normalize-dir (path)
   "Return PATH without a trailing slash, or nil when not a string."
