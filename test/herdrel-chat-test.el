@@ -72,7 +72,14 @@
       (should (equal (plist-get (herdrel-fx-select-session more 99 "/x")
                                 :id)
                      "second"))
-      (should-not (herdrel-fx-select-session more 42 "/nope")))))
+      ;; With no exact match, prefer a related directory, else the newest.
+      (should (equal (plist-get (herdrel-fx-select-session more 42 "/work/repo/sub")
+                                :id)
+                     "WW_3BCVrqX5w"))
+      (should (equal (plist-get (herdrel-fx-select-session more 42 "/nope")
+                                :id)
+                     "WW_3BCVrqX5w"))
+      (should-not (herdrel-fx-select-session nil 42 "/nope")))))
 
 (ert-deftest herdrel-fx-items-from-history ()
   "Build fx chat items from finished turns and their tools."
@@ -127,14 +134,27 @@
   "Detect fx terminals and their process ids."
   (let ((fx (list :address "t1" :state "live"
                   :foreground '(:name "fx" :cwd "/work" :pid 3469)))
+        (listed (list :address "t4" :foreground '(:argv ("sh" "-c" "fx"))))
         (reported (list :address "t2" :status '(:app "fx")))
         (shell (list :address "t3" :foreground '(:name "zsh" :cwd "/work"))))
     (should (herdrel-fx-terminal-p fx))
     (should (herdrel-fx-terminal-p reported))
     (should-not (herdrel-fx-terminal-p shell))
+    (should-not (herdrel-fx-terminal-p listed))
+    (should (herdrel-fx-terminal-p
+             '(:address "t5" :foreground (:argv ["fx"] :name "fx" :pid 1))))
     (should (eql (herdrel-fx-terminal-pid fx) 3469))
     (should (eql (herdrel-fx-terminal-pid '(:pid 42)) 42))
     (should-not (herdrel-fx-terminal-pid shell))))
+
+(ert-deftest herdrel-fx-parse-live-response-distinguishes-errors ()
+  "Tell an empty but valid fx answer from unrecognized output."
+  (should-not (herdrel-fx-parse-live-response "not json"))
+  (should (herdrel-fx-parse-live-response
+           "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}"))
+  (should-not (plist-get (herdrel-fx-parse-live-response
+                          "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}")
+                         :sessions)))
 
 ;;; Markdown to Org conversion
 
@@ -269,6 +289,33 @@
                 (should (string-match-p "All green\\." (buffer-string)))
                 (should (string-match-p "fx sessions failed: permission denied"
                                         header-line-format))))))
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-refresh-errors-clear-busy ()
+  "An error in a refresh callback clears busy and reports the error."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-error*"))
+         (record '(:address "t7" :state "live"
+                   :foreground (:name "fx" :cwd "/work/repo" :pid 3469)))
+         (herdrel--conn 'fake))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (herdrel-chat-mode)
+            (setq-local herdrel-chat--address "t7"))
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel-terminals)
+                     (lambda (&rest _) (list record)))
+                    ((symbol-function 'herdrel-fx-parse-live-response)
+                     (lambda (_out) (error "boom")))
+                    ((symbol-function 'herdrel-rpc-async-request)
+                     (lambda (_conn _method &optional _params &rest args)
+                       (funcall (plist-get args :success-fn)
+                                (herdrel-chat-test--reply 0 "{}")))))
+            (with-current-buffer buffer
+              (herdrel-chat--refresh buffer)
+              (should-not herdrel-chat--busy)
+              (should (string-match-p "fx chat error: boom"
+                                      header-line-format)))))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-shell-command-quoting ()
