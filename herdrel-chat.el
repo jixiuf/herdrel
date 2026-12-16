@@ -268,22 +268,27 @@ Items that already match the rendered prefix are left untouched."
     (when (and (herdrel-state-p state) (stringp address))
       (herdrel-state-terminal state address))))
 
+(defun herdrel-chat--core-status-word (session)
+  "Return Core's derived status word for SESSION, or nil."
+  (when-let* ((record (herdrel-chat--core-record session))
+              (word (herdrel-terminal-field record 'status)))
+    (and (stringp word) (not (string-empty-p word)) word)))
+
 (defun herdrel-chat--core-status-part (session)
   "Return a propertized Core status part for SESSION, or nil."
   (when-let* ((record (herdrel-chat--core-record session))
-              (word (herdrel-terminal-field record 'status)))
-    (when (and (stringp word) (not (string-empty-p word)))
-      (let* ((turn (or (plist-get record :turn) 0))
-             (text (if (equal word "done")
-                       (format "core: done#%d" turn)
-                     (format "core: %s" word)))
-             (face (cond
-                    ((member word '("blocked" "error"))
-                     'herdrel-status-blocked)
-                    ((equal word "working") 'herdrel-status-working)
-                    ((equal word "done") 'herdrel-status-done)
-                    (t 'herdrel-status-idle))))
-        (propertize text 'face face)))))
+              (word (herdrel-chat--core-status-word session)))
+    (let* ((turn (or (plist-get record :turn) 0))
+           (text (if (equal word "done")
+                     (format "core: done#%d" turn)
+                   (format "core: %s" word)))
+           (face (cond
+                  ((member word '("blocked" "error"))
+                   'herdrel-status-blocked)
+                  ((equal word "working") 'herdrel-status-working)
+                  ((equal word "done") 'herdrel-status-done)
+                  (t 'herdrel-status-idle))))
+      (propertize text 'face face))))
 
 (defun herdrel-chat--send-status-part (session)
   "Return a send status part for SESSION, or nil."
@@ -300,12 +305,18 @@ Items that already match the rendered prefix are left untouched."
          (model (herdrel-chat--session-model session))
          (error (herdrel-chat--session-last-error session))
          (backend (or (herdrel-chat--session-backend session) "chat"))
+         (core-word (herdrel-chat--core-status-word session))
+         (state-text
+          (and (stringp state)
+               (not (string-empty-p state))
+               (not (equal state core-word))
+               (if core-word
+                   (format "%s: %s" backend state)
+                 state)))
          (parts (delq nil
                       (list (concat backend ": " (or address "?"))
                             id
-                            (and (stringp state)
-                                 (not (string-empty-p state))
-                                 state)
+                            state-text
                             (and (stringp model)
                                  (not (string-empty-p model))
                                  model)
@@ -629,8 +640,8 @@ LIVE-P non-nil means the failing callback was a live poll."
            (t
             (setf (herdrel-chat--session-stale session) nil)))
           (herdrel-chat--session-notify session)
+          (herdrel-chat--reconcile-sending session)
           (unless (or pending catchup verify)
-            (herdrel-chat--reconcile-sending session)
             (herdrel-chat--maybe-mark-seen-for-session session)))
         (herdrel-chat--session-after-fetch session)))))
 
@@ -759,6 +770,7 @@ session generation while it was in flight."
           (setf (herdrel-chat--session-items session)
                 (herdrel-chat--session-combine-items session))
           (herdrel-chat--session-notify session)
+          (herdrel-chat--reconcile-sending session)
           (let ((unchanged
                  (equal before (herdrel-chat--session-items session))))
             (herdrel-chat--session-schedule-live
@@ -1029,18 +1041,24 @@ kill ring and return nil."
                      " (text saved to kill ring)")))))))
 
 (defun herdrel-chat--reconcile-sending (session)
-  "Resolve an ambiguous SESSION send after a fresh snapshot."
+  "Resolve a pending or ambiguous SESSION send after a fresh snapshot.
+A matching new user message clears the pending send even if the send
+RPC callback has not arrived; a verifying send absent from the fresh
+transcript restores its input."
   (let ((sending (herdrel-chat--session-sending session)))
     (when (and sending
-               (eq (plist-get sending :state) 'verifying)
                (herdrel-chat--session-fresh-p session))
-      (if (herdrel-chat--new-user-message-p session sending)
-          (progn
-            (setf (herdrel-chat--session-sending session) nil
-                  (herdrel-chat--session-last-error session) nil)
-            (herdrel-chat--session-notify session)
-            (message "Sent to %s (confirmed)"
-                     (herdrel-chat--session-address session)))
+      (cond
+       ((herdrel-chat--new-user-message-p session sending)
+        (let ((confirming (eq (plist-get sending :state) 'verifying)))
+          (setf (herdrel-chat--session-sending session) nil
+                (herdrel-chat--session-last-error session) nil)
+          (herdrel-chat--session-notify session)
+          (if confirming
+              (message "Sent to %s (confirmed)"
+                       (herdrel-chat--session-address session))
+            (message "Sent to %s" (herdrel-chat--session-address session)))))
+       ((eq (plist-get sending :state) 'verifying)
         (let ((text (plist-get sending :text))
               (restored (herdrel-chat--restore-send-input
                          session (plist-get sending :text))))
@@ -1052,7 +1070,7 @@ kill ring and return nil."
                    (if restored
                        "input restored"
                      (format "text saved to kill ring: %s"
-                             (if (stringp text) text "")))))))))
+                             (if (stringp text) text ""))))))))))
 
 (defvar herdrel-chat-mode-map
   (let ((map (make-sparse-keymap)))

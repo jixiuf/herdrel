@@ -579,6 +579,29 @@
           (should (equal (herdrel-chat--input-text) ""))
           (should-not (herdrel-chat--session-sending session))
           (should-not (herdrel-chat--session-last-error session))
+          ;; A fresh transcript also clears a pending send whose RPC
+          ;; callback has not arrived.
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "transcript only")
+          (herdrel-chat-send)
+          (should (string-match-p "send: pending" header-line-format))
+          (herdrel-chat-test--complete-fetch
+           session
+           (list :ok t :session-id "s1" :state "idle" :history-len 3
+                 :items (append initial-items
+                                (list (list :id "u2" :kind 'user
+                                            :text "confirmed text")
+                                      (list :id "a2" :kind 'agent
+                                            :text "ack")
+                                      (list :id "u3" :kind 'user
+                                            :text "transcript only")
+                                      (list :id "a3" :kind 'agent
+                                            :text "done")))))
+          (should-not (herdrel-chat--session-sending session))
+          (should-not (string-match-p "send: pending" header-line-format))
+          ;; A late success callback for the cleared send is ignored.
+          (funcall (nth 1 (car sent-calls)) (list :turn 4))
+          (should-not (herdrel-chat--session-sending session))
           ;; Keys are inherited normally in the editable input area.
           (should (eq (lookup-key herdrel-chat-mode-map (kbd "C-c C-c"))
                       #'herdrel-chat-send))
@@ -698,6 +721,7 @@
             (herdrel-chat--view-register buffer session)
             (herdrel-chat--view-update buffer session)
             (should (string-match-p "core: done#3" header-line-format))
+            (should (string-match-p "test: idle" header-line-format))
             (let ((pos (string-match "core: done#3" header-line-format)))
               (should (eq (get-text-property pos 'face header-line-format)
                           'herdrel-status-done))))
@@ -730,7 +754,9 @@
               (puthash address updated (herdrel-state-terminals state))
               (herdrel-chat--session-notify session)
               (with-current-buffer buffer
-                (should (string-match-p "core: idle" header-line-format))))
+                (should (string-match-p "core: idle" header-line-format))
+                (should-not (string-match-p "test: idle"
+                                            header-line-format))))
             ;; Working status does not mark the active turn seen.
             (let ((working (copy-sequence record)))
               (setq working (plist-put working :turn 4))
