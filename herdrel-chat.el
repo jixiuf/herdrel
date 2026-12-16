@@ -210,6 +210,7 @@ pasting, so this should stay well above that limit."
       ('tool
        (let ((name (or (plist-get item :name) "tool"))
              (summary (plist-get item :summary))
+             (command (plist-get item :command))
              (state (plist-get item :state))
              (input (plist-get item :input))
              (output (plist-get item :output)))
@@ -219,9 +220,18 @@ pasting, so this should stay well above that limit."
                         ((eq state 'failed) " (failed)")
                         (t "")))
           id)
-         (unless (string-empty-p (string-trim (or summary "")))
-           (insert (format ": %s\n"
-                           (herdrel-chat--single-line summary))))
+         (if (and (stringp command)
+                  (string-match-p "\n" (string-trim command)))
+             (progn
+               (insert "#+begin_src sh\n")
+               (dolist (line (split-string
+                              (string-trim command "\n")
+                              "\n"))
+                 (insert (herdrel-org-escape-block-line line) "\n"))
+               (insert "#+end_src\n"))
+           (unless (string-empty-p (string-trim (or summary "")))
+             (insert (format ": %s\n"
+                             (herdrel-chat--single-line summary)))))
          (when (and herdrel-chat-show-tool-input
                     (stringp input) (not (string-empty-p input)))
            (insert "#+begin_src json\n" input "\n#+end_src\n"))

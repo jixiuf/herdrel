@@ -138,6 +138,30 @@
                      (plist-get turn :items)))))
     (should (equal (plist-get tool :output) "hi\n"))))
 
+(ert-deftest herdrel-chat-renders-multiline-tool-command ()
+  "Render a multiline tool command as a sh source block."
+  (let* ((command "cd /tmp\n* keep\n#+TITLE")
+         (args (json-encode (list (cons 'command (concat command "\n")))))
+         (buffer (generate-new-buffer " *herdrel-chat-tool-command*"))
+         (items (list (list :id "t" :kind 'tool :name "shell"
+                            :summary "cd /tmp"
+                            :command (herdrel-fx-tool-command args)
+                            :state 'done))))
+    (should (equal (plist-get (car items) :command) command))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
+          (let ((text (buffer-string)))
+            (should (string-match-p "#\\+begin_src sh" text))
+            (should (string-match-p "^cd /tmp$" text))
+            (should (string-match-p "^,\\* keep$" text))
+            (should (string-match-p "^,#\\+TITLE$" text))
+            (should (string-match-p "#\\+end_src" text))
+            (should-not (string-match-p "^: cd /tmp" text))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-renders-tool-output-when-enabled ()
   "Render tool output as an escaped Org example block only when enabled."
   (let ((buffer (generate-new-buffer " *herdrel-chat-tool-output*"))
