@@ -694,6 +694,11 @@ Items that already match the rendered prefix are left untouched."
 (defun herdrel-chat--session-close (session)
   "Release SESSION when it has no remaining views."
   (herdrel-chat--session-cancel-all-timers session)
+  (let* ((spec (herdrel-chat--session-spec session))
+         (close (plist-get spec :close)))
+    (when (functionp close)
+      (ignore-errors
+        (funcall close (herdrel-chat--session-ctx session)))))
   (setf (herdrel-chat--session-generation session)
         (1+ (or (herdrel-chat--session-generation session) 0))
         (herdrel-chat--session-in-flight session) nil
@@ -1112,6 +1117,14 @@ session generation while it was in flight."
                 :pid (herdrel-chat--terminal-pid record))))
           (puthash address session herdrel-chat--session-table)
           (herdrel-chat--install-hooks)
+          (let ((open (plist-get spec :open)))
+            (when (functionp open)
+              (condition-case err
+                  (funcall open (herdrel-chat--session-ctx session))
+                (error
+                 (setf (herdrel-chat--session-last-error session)
+                       (format "chat backend open error: %s"
+                               (error-message-string err)))))))
           session))))
 
 (defun herdrel-chat--view-register (buffer session)
