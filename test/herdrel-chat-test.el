@@ -198,13 +198,35 @@
           (herdrel-chat--view-init buffer)
           (herdrel-chat--render-items buffer items)
           (should-not (string-match-p "#\\+begin_example" (buffer-string)))
-          (let ((herdrel-chat-show-tool-output t))
+          (let ((herdrel-chat-show-tool-output t)
+                (herdrel-chat-tool-output-lines nil))
             (herdrel-chat--render-items buffer items))
           (should (string-match-p "#\\+begin_example" (buffer-string)))
           (should (string-match-p "^ M file$" (buffer-string)))
           (should (string-match-p "^,\\* keep$" (buffer-string)))
           (should (string-match-p "^,#\\+TITLE$" (buffer-string)))
-          (should (string-match-p "#\\+end_example" (buffer-string))))
+          (should (string-match-p "#\\+end_example" (buffer-string)))
+          ;; The line limit applies when configured.
+          (let* ((long-buffer (generate-new-buffer " *herdrel-chat-tool-limit*"))
+                 (long-items (list (list :id "t2" :kind 'tool :name "shell"
+                                         :summary "many"
+                                         :output (mapconcat
+                                                  (lambda (n) (format "line%d" n))
+                                                  '(1 2 3 4 5 6)
+                                                  "\n")
+                                         :state 'done))))
+            (unwind-protect
+                (with-current-buffer long-buffer
+                  (herdrel-chat-mode)
+                  (herdrel-chat--view-init long-buffer)
+                  (let ((herdrel-chat-show-tool-output t)
+                        (herdrel-chat-tool-output-lines 3))
+                    (herdrel-chat--render-items long-buffer long-items))
+                  (let ((text (buffer-string)))
+                    (should (string-match-p "^line3$" text))
+                    (should-not (string-match-p "^line4$" text))
+                    (should (string-match-p "\\.\\.\\. \\[3 more lines\\]" text))))
+              (kill-buffer long-buffer))))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-fx-items-from-history ()

@@ -60,6 +60,14 @@ Smaller values read faster from large sessions."
   :type 'boolean
   :group 'herdrel)
 
+(defcustom herdrel-chat-tool-output-lines 40
+  "Maximum tool output lines rendered when output display is enabled.
+A positive integer truncates longer output with a remaining-lines marker;
+nil means show all lines."
+  :type '(choice (integer :tag "Lines")
+                 (const :tag "Unlimited" nil))
+  :group 'herdrel)
+
 (defcustom herdrel-chat-refresh-debounce 0.05
   "Seconds to coalesce multiple Core events before refreshing a session."
   :type 'number
