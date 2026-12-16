@@ -538,7 +538,7 @@ LIVE-P non-nil means the failing callback was a live poll."
         (herdrel-chat--session-after-fetch session)))))
 
 (defun herdrel-chat--session-schedule-catchup (session)
-  "Schedule a bounded retry for a finished turn missing from detail."
+  "Schedule a bounded retry for SESSION when detail lags."
   (let ((attempts (or (herdrel-chat--session-catchup-attempts session) 0)))
     (if (>= attempts herdrel-chat-catchup-max-attempts)
         (progn
@@ -681,7 +681,7 @@ session generation while it was in flight."
               #'herdrel-chat--check-visible-seen)))
 
 (defun herdrel-chat--on-core-state (state reason detail)
-  "React to Core state REASON with DETAIL for chat sessions."
+  "React to Core STATE with REASON and DETAIL for chat sessions."
   (when (and herdrel-chat--hook-installed
              (eq state herdrel--state))
     (pcase reason
@@ -892,7 +892,7 @@ ON-TIMEOUT takes no arguments."
                      " (text saved to kill ring)")))))))
 
 (defun herdrel-chat--question-answered-p (session sending)
-  "Return non-nil when SENDING's blocked prompt has been resolved."
+  "Return non-nil when SENDING resolved SESSION's blocked prompt."
   (let ((info (herdrel-chat--blocked-info session)))
     (or (null info)
         (not (equal (plist-get info :key)
