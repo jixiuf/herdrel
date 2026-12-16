@@ -385,7 +385,9 @@ SESSION is the live fx session plist."
   "Ask fx for live sessions for chat BUFFER at GENERATION in CWD."
   (herdrel-chat--exec-async
    buffer
-   (herdrel-chat--login-argv cwd "fx sessions --live --json")
+   (herdrel-chat--login-argv
+    cwd
+    "fx sessions --live --all --json 2>/dev/null || fx sessions --live --json")
    (lambda (result)
      (herdrel-chat--guard
       buffer generation

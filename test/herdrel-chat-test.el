@@ -268,7 +268,7 @@
               (should-not herdrel-chat--busy)
               (should (equal (mapcar (lambda (cmd)
                                        (cond
-                                        ((string-match-p "fx sessions --live" cmd) 'live)
+                                        ((string-match-p "fx sessions --live --all" cmd) 'live)
                                         ((string-match-p "fx session '" cmd) 'detail)
                                         ((string-match-p "tail -n 400" cmd) 'tail)))
                                      (nreverse calls))
