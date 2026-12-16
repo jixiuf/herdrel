@@ -30,6 +30,7 @@
 (declare-function herdrel-project-switch "herdrel-extras" ())
 (declare-function herdrel-project-list "herdrel-extras" ())
 (declare-function herdrel-project-run-agent "herdrel-extras" ())
+(declare-function herdrel-chat-open "herdrel-chat" (address))
 
 ;;; Faces (using standard built-in inheritances)
 
@@ -1084,6 +1085,7 @@ visible window, marks it dirty and defers rendering until next display."
      ("S"     . ,#'herdrel-send)
      ("d"     . ,#'herdrel-diff)
      ("F"     . ,#'herdrel-find-file)
+     ("T"     . ,#'herdrel-chat-open)
      ("i"     . ,#'herdrel-interrupt)
      ("k"     . ,#'herdrel-kill)
      ("x"     . ,#'herdrel-rm)
@@ -1236,6 +1238,7 @@ Press `?' for a menu (`g?' in Evil).
      ("u" . ,#'herdrel-mark-unread-command) ("g" . ,#'herdrel-set-group)
      ("G" . ,#'herdrel-restore-group) ("m" . ,#'herdrel-machines)
      ("d" . ,#'herdrel-diff) ("f" . ,#'herdrel-find-file)
+     ("T" . ,#'herdrel-chat-open)
      ("c" . ,#'herdrel-connect) ("q" . ,#'herdrel-disconnect) ("?" . ,#'herdrel-menu)))
   "Composable keymap for `herdrel' commands (not bound globally by default).
 Bind it to your preferred prefix, e.g.:
@@ -1261,7 +1264,8 @@ Bind it to your preferred prefix, e.g.:
     ("m" "Set group" herdrel-set-group)
     ("S" "Send text" herdrel-send)
     ("d" "Git diff" herdrel-diff)
-    ("F" "Find file" herdrel-find-file)]
+    ("F" "Find file" herdrel-find-file)
+    ("T" "Chat (fx)" herdrel-chat-open)]
    ["Lifecycle"
     ("n" "New terminal" herdrel-run)
     ("N" "Duplicate terminal" herdrel-duplicate)
@@ -1308,7 +1312,8 @@ Bind it to your preferred prefix, e.g.:
     ("S" "Send text" herdrel-send)
     ("U" "Upload file (put)" herdrel-put-file)
     ("d" "Git diff" herdrel-diff)
-    ("f" "Find file" herdrel-find-file)]
+    ("f" "Find file" herdrel-find-file)
+    ("T" "Chat (fx)" herdrel-chat-open)]
    ["Manage"
     ("P" "Toggle pin" herdrel-toggle-pin)
     ("u" "Mark unread" herdrel-mark-unread-command)
