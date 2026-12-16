@@ -106,7 +106,8 @@ pasting, so this should stay well above that limit."
   live-turn live-items finished-turn items
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
   poll-timer debounce-timer views last-error (loaded nil) (stale t)
-  (catchup-attempts 0) verify-needed verify-pending (sending nil))
+  (catchup-attempts 0) verify-needed verify-pending (sending nil)
+  blocked-selection)
 
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
@@ -125,6 +126,14 @@ pasting, so this should stay well above that limit."
 
 (defvar herdrel-chat--send-counter 0
   "Monotonic counter used to identify chat send attempts.")
+
+(defvar herdrel-chat-choice-keymap
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1] #'herdrel-chat-toggle-choice-mouse)
+    (define-key map (kbd "RET") #'herdrel-chat-toggle-choice-at-point)
+    (define-key map (kbd "SPC") #'herdrel-chat-toggle-choice-at-point)
+    map)
+  "Keymap active on blocked-prompt choice lines.")
 
 (defvar-local herdrel-chat--address nil
   "Terminal address this chat buffer follows.")
@@ -208,6 +217,40 @@ pasting, so this should stay well above that limit."
                     (stringp input) (not (string-empty-p input)))
            (insert "#+begin_src json\n" input "\n#+end_src\n"))
          (insert "\n")))
+      ('blocked
+       (let* ((title (or (plist-get item :title) "blocked"))
+              (place (plist-get item :place))
+              (prompt (or (plist-get item :prompt) ""))
+              (options (plist-get item :options))
+              (selected (plist-get item :selected))
+              (multi (plist-get item :multi)))
+         (herdrel-chat--insert-heading
+          (format "* Blocked: %s%s" title
+                  (if place
+                      (format " (Q%d of %d)" (car place) (cadr place))
+                    ""))
+          id)
+         (unless (string-empty-p prompt)
+           (insert prompt "\n\n"))
+         (dolist (option options)
+           (let* ((start (point))
+                  (number (plist-get option :number))
+                  (label (herdrel-chat--single-line
+                          (or (plist-get option :label) ""))))
+             (insert (format "- [%s] [%d] %s\n"
+                             (if (memql number selected) "X" " ")
+                             number label))
+             (add-text-properties
+              start (point)
+              (list 'herdrel-chat-choice number
+                    'mouse-face 'highlight
+                    'keymap herdrel-chat-choice-keymap))))
+         (when options
+           (insert (if multi
+                       "\nToggle any choices with mouse, RET or SPC, or type a free-text answer below. "
+                     "\nToggle one choice with mouse, RET or SPC. ")
+                   "Press C-c C-c to send.\n"))
+         (insert "\n")))
       ('notice
        (insert (format "- Note: %s\n\n"
                        (or (plist-get item :text) ""))))
@@ -277,28 +320,122 @@ Items that already match the rendered prefix are left untouched."
   "Return non-nil when Core reports SESSION's terminal as blocked."
   (equal (herdrel-chat--core-raw-status session) "blocked"))
 
-(defun herdrel-chat--blocked-notice (session)
-  "Return a notice item describing SESSION's blocked prompt, or nil."
+(defun herdrel-chat--parse-blocked-message (message)
+  "Parse fx blocked MESSAGE into place, prompt and options.
+Return a plist (:place (CURRENT COUNT) :prompt STRING :options LIST).
+Each option is a plist (:number N :label TEXT :freeform BOOL)."
+  (let ((text (herdrel-chat--single-line (or message "")))
+        (place nil))
+    (when (string-match "\\`Q\\([0-9]+\\) of \\([0-9]+\\): \\(.*\\)\\'"
+                        text)
+      (setq place (list (string-to-number (match-string 1 text))
+                        (string-to-number (match-string 2 text)))
+            text (match-string 3 text)))
+    (let ((first (string-match "\\[[0-9]+\\] " text)))
+      (if (not first)
+          (list :place place :prompt (string-trim text) :options nil)
+        (let ((prompt (string-trim (substring text 0 first)))
+              (rest (substring text first))
+              (options nil))
+          (while (string-match "\\`\\[\\([0-9]+\\)\\] " rest)
+            (let* ((number (string-to-number (match-string 1 rest)))
+                   (after (substring rest (match-end 0)))
+                   (next (string-match " \\[[0-9]+\\] " after))
+                   (label (string-trim (if next
+                                           (substring after 0 next)
+                                         after))))
+              (push (list :number number
+                          :label label
+                          :freeform (and (string-match-p "(free text)" label) t))
+                    options)
+              (setq rest (if next (substring after (1+ next)) ""))))
+          (list :place place :prompt prompt :options (nreverse options)))))))
+
+(defun herdrel-chat--blocked-info (session)
+  "Return parsed blocked prompt info for SESSION, or nil."
   (when (herdrel-chat--core-blocked-p session)
     (let* ((record (herdrel-chat--core-record session))
            (status (and record (plist-get record :status)))
            (kind (and (listp status) (plist-get status :kind)))
            (msg (and (listp status)
                      (or (plist-get status :msg)
-                         (plist-get status :title))))
-           (detail (delq nil
-                         (list (and (stringp kind)
-                                    (not (string-empty-p kind))
-                                    kind)
-                               (and (stringp msg)
-                                    (not (string-empty-p msg))
-                                    (herdrel-chat--single-line msg))))))
-      (list :id "herdrel-chat-blocked"
-            :kind 'notice
-            :text (format "Agent is blocked%s. Type your answer and press C-c C-c."
-                          (if detail
-                              (concat " (" (mapconcat #'identity detail ": ") ")")
-                            ""))))))
+                         (plist-get status :title)
+                         "")))
+           (parsed (herdrel-chat--parse-blocked-message msg)))
+      (plist-put parsed :message (if (stringp msg) msg ""))
+      (plist-put parsed :kind-label
+                 (and (stringp kind) (not (string-empty-p kind)) kind)))))
+
+(defun herdrel-chat--blocked-selected (session info)
+  "Return selected option numbers for SESSION's blocked INFO."
+  (let ((selection (herdrel-chat--session-blocked-selection session)))
+    (if (and selection
+             (equal (plist-get selection :message)
+                    (plist-get info :message)))
+        (or (plist-get selection :choices) nil)
+      nil)))
+
+(defun herdrel-chat--blocked-multi-p (info)
+  "Return non-nil when blocked INFO allows multiple checkbox selections."
+  (cl-some (lambda (option) (plist-get option :freeform))
+           (plist-get info :options)))
+
+(defun herdrel-chat--blocked-notice (session)
+  "Return a blocked prompt item for SESSION, or nil."
+  (when-let* ((info (herdrel-chat--blocked-info session)))
+    (list :id "herdrel-chat-blocked"
+          :kind 'blocked
+          :title (or (plist-get info :kind-label) "blocked")
+          :place (plist-get info :place)
+          :prompt (plist-get info :prompt)
+          :options (plist-get info :options)
+          :selected (herdrel-chat--blocked-selected session info)
+          :multi (herdrel-chat--blocked-multi-p info))))
+
+(defun herdrel-chat--blocked-toggle (session number)
+  "Toggle blocked-prompt choice NUMBER for SESSION."
+  (let* ((info (herdrel-chat--blocked-info session)))
+    (unless info
+      (user-error "No blocked prompt in this chat"))
+    (let* ((options (plist-get info :options))
+           (option (cl-find number options
+                            :key (lambda (item) (plist-get item :number)))))
+      (unless option
+        (user-error "Unknown choice: %s" number))
+      (let* ((selected (herdrel-chat--blocked-selected session info))
+             (multi (herdrel-chat--blocked-multi-p info))
+             (next (if (memql number selected)
+                       (delq number selected)
+                     (if multi
+                         (cons number selected)
+                       (list number)))))
+        (setf (herdrel-chat--session-blocked-selection session)
+              (list :message (plist-get info :message)
+                    :choices (sort next #'<)))
+        (herdrel-chat--session-notify session)))))
+
+(defun herdrel-chat-toggle-choice (number)
+  "Toggle blocked-prompt choice NUMBER in the current chat buffer."
+  (interactive (list (read-number "Toggle choice number: ")))
+  (unless (derived-mode-p 'herdrel-chat-mode)
+    (user-error "Not in a Herdrel chat buffer"))
+  (unless herdrel-chat--session
+    (user-error "Chat buffer is not attached to a session"))
+  (herdrel-chat--blocked-toggle herdrel-chat--session number))
+
+(defun herdrel-chat-toggle-choice-at-point ()
+  "Toggle the blocked-prompt choice at point."
+  (interactive)
+  (let ((number (get-text-property (point) 'herdrel-chat-choice)))
+    (unless number
+      (user-error "No choice at point"))
+    (herdrel-chat-toggle-choice number)))
+
+(defun herdrel-chat-toggle-choice-mouse (event)
+  "Toggle the blocked-prompt choice clicked by mouse EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (herdrel-chat-toggle-choice-at-point))
 
 (defun herdrel-chat--core-status-word (session)
   "Return Core's derived status word for SESSION, or nil."
@@ -884,6 +1021,9 @@ session generation while it was in flight."
                    (herdrel-chat--session-pid session)
                    (herdrel-chat--terminal-pid record)))
            (herdrel-chat--session-notify session)
+           (when (and (herdrel-chat--session-blocked-selection session)
+                      (not (herdrel-chat--core-blocked-p session)))
+             (setf (herdrel-chat--session-blocked-selection session) nil))
            (let* ((spec (herdrel-chat--session-spec session))
                   (handler (plist-get spec :on-core-event))
                   (event (list :type type :detail detail :record record))
@@ -985,6 +1125,25 @@ ON-TIMEOUT takes no arguments."
          :timeout-fn on-timeout
          :timeout herdrel-chat-send-timeout)))))
 
+(defun herdrel-chat--session-send-keys-async
+    (session keys on-success on-error on-timeout)
+  "Send KEYS to SESSION asynchronously via Core `terminal.keys'.
+ON-SUCCESS, ON-ERROR and ON-TIMEOUT behave as for async sends."
+  (let* ((spec (herdrel-chat--session-spec session))
+         (sender (plist-get spec :keys)))
+    (if (functionp sender)
+        (funcall sender (herdrel-chat--session-ctx session) keys
+                 on-success on-error on-timeout)
+      (herdrel-ensure-connected)
+      (herdrel-rpc-async-request
+       herdrel--conn 'terminal.keys
+       (list :terminal (herdrel-chat--session-address session)
+             :keys (vconcat keys))
+       :success-fn on-success
+       :error-fn on-error
+       :timeout-fn on-timeout
+       :timeout herdrel-chat-send-timeout))))
+
 (defun herdrel-chat--input-text ()
   "Return the editable input text of the current chat buffer."
   (let ((start (marker-position herdrel-chat--input-start)))
@@ -1062,7 +1221,8 @@ kill ring and return nil."
   "Finish chat SESSION send SEND-ID successfully."
   (when (herdrel-chat--send-current-p session send-id)
     (setf (herdrel-chat--session-sending session) nil
-          (herdrel-chat--session-last-error session) nil)
+          (herdrel-chat--session-last-error session) nil
+          (herdrel-chat--session-blocked-selection session) nil)
     (herdrel-chat--session-notify session)
     (herdrel-chat--session-refresh session 0.15)
     (message "Sent to %s" (herdrel-chat--session-address session))))
@@ -1102,37 +1262,49 @@ kill ring and return nil."
                        " (input restored)"
                      " (text saved to kill ring)")))))))
 
+(defun herdrel-chat--question-answered-p (session sending)
+  "Return non-nil when SENDING's blocked prompt has been resolved."
+  (let ((info (herdrel-chat--blocked-info session)))
+    (or (null info)
+        (not (equal (plist-get info :message)
+                    (plist-get sending :message))))))
+
 (defun herdrel-chat--reconcile-sending (session)
   "Resolve a pending or ambiguous SESSION send after a fresh snapshot.
-A matching new user message clears the pending send even if the send
-RPC callback has not arrived; a verifying send absent from the fresh
-transcript restores its input."
+A matching new user message or answered blocked prompt clears the
+pending send even if the send RPC callback has not arrived; a
+verifying send absent from the fresh transcript restores its input."
   (let ((sending (herdrel-chat--session-sending session)))
     (when (and sending
                (herdrel-chat--session-fresh-p session))
-      (cond
-       ((herdrel-chat--new-user-message-p session sending)
-        (let ((confirming (eq (plist-get sending :state) 'verifying)))
-          (setf (herdrel-chat--session-sending session) nil
-                (herdrel-chat--session-last-error session) nil)
-          (herdrel-chat--session-notify session)
-          (if confirming
-              (message "Sent to %s (confirmed)"
-                       (herdrel-chat--session-address session))
-            (message "Sent to %s" (herdrel-chat--session-address session)))))
-       ((eq (plist-get sending :state) 'verifying)
-        (let ((text (plist-get sending :text))
-              (restored (herdrel-chat--restore-send-input
-                         session (plist-get sending :text))))
-          (setf (herdrel-chat--session-sending session) nil
-                (herdrel-chat--session-last-error session)
-                "Send failed: timed out; input restored")
-          (herdrel-chat--session-notify session)
-          (message "herdrel: send not found in transcript; %s"
-                   (if restored
-                       "input restored"
-                     (format "text saved to kill ring: %s"
-                             (if (stringp text) text ""))))))))))
+      (let ((confirmed
+             (if (plist-get sending :question)
+                 (herdrel-chat--question-answered-p session sending)
+               (herdrel-chat--new-user-message-p session sending))))
+        (cond
+         (confirmed
+          (let ((confirming (eq (plist-get sending :state) 'verifying)))
+            (setf (herdrel-chat--session-sending session) nil
+                  (herdrel-chat--session-last-error session) nil
+                  (herdrel-chat--session-blocked-selection session) nil)
+            (herdrel-chat--session-notify session)
+            (if confirming
+                (message "Sent to %s (confirmed)"
+                         (herdrel-chat--session-address session))
+              (message "Sent to %s" (herdrel-chat--session-address session)))))
+         ((eq (plist-get sending :state) 'verifying)
+          (let ((text (plist-get sending :text))
+                (restored (herdrel-chat--restore-send-input
+                           session (plist-get sending :text))))
+            (setf (herdrel-chat--session-sending session) nil
+                  (herdrel-chat--session-last-error session)
+                  "Send failed: timed out; input restored")
+            (herdrel-chat--session-notify session)
+            (message "herdrel: send not found in transcript; %s"
+                     (if restored
+                         "input restored"
+                       (format "text saved to kill ring: %s"
+                               (if (stringp text) text "")))))))))))
 
 (defvar herdrel-chat-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1176,9 +1348,68 @@ accepted for `revert-buffer' remapping."
    (t
     (user-error "Chat buffer is not attached to a live session"))))
 
+(defun herdrel-chat--blocked-answer-plan (session info text)
+  "Return a send plan for blocked INFO using selected choices and TEXT.
+Return plist (:keys KEYS [:text ANSWER]), or signal `user-error' for an
+invalid selection."
+  (let* ((options (plist-get info :options))
+         (selected (herdrel-chat--blocked-selected session info))
+         (chosen (cl-remove-if-not
+                  (lambda (option)
+                    (memql (plist-get option :number) selected))
+                  options))
+         (freeform (cl-find-if (lambda (option)
+                                 (plist-get option :freeform))
+                               options))
+         (text (string-trim (or text ""))))
+    (cond
+     ((and (= (length chosen) 1)
+           (null (plist-get (car chosen) :freeform))
+           (string-empty-p text))
+      (list :keys (list (number-to-string
+                         (plist-get (car chosen) :number)))))
+     ((null freeform)
+      (user-error "This blocked prompt only accepts one of its choices"))
+     (t
+      (let* ((labels (delq nil
+                           (mapcar (lambda (option)
+                                     (unless (plist-get option :freeform)
+                                       (plist-get option :label)))
+                                   chosen)))
+             (parts (append labels
+                            (unless (string-empty-p text) (list text))))
+             (answer (string-join parts "\n")))
+        (when (string-empty-p answer)
+          (user-error "Select a choice or type an answer"))
+        (list :keys (list (number-to-string
+                           (plist-get freeform :number)))
+              :text answer))))))
+
+(defun herdrel-chat--send-blocked-plan (session plan send-id)
+  "Execute blocked-prompt answer PLAN for SESSION and SEND-ID."
+  (herdrel-chat--session-send-keys-async
+   session (plist-get plan :keys)
+   (lambda (result)
+     (when (herdrel-chat--send-current-p session send-id)
+       (let ((answer (plist-get plan :text)))
+         (if answer
+             (herdrel-chat--session-send-async
+              session answer
+              (lambda (res)
+                (herdrel-chat--handle-send-success session send-id res))
+              (lambda (error)
+                (herdrel-chat--handle-send-error session send-id error))
+              (lambda ()
+                (herdrel-chat--handle-send-timeout session send-id)))
+           (herdrel-chat--handle-send-success session send-id result)))))
+   (lambda (error)
+     (herdrel-chat--handle-send-error session send-id error))
+   (lambda ()
+     (herdrel-chat--handle-send-timeout session send-id))))
+
 ;;;###autoload
 (defun herdrel-chat-send ()
-  "Send the editable input at the end of the current chat buffer.
+  "Send the editable input or blocked prompt answer.
 The input is removed immediately to prevent duplicate retries.  A
 definite backend rejection restores it; a timeout or lost connection
 waits for a fresh transcript snapshot to confirm whether the text was
@@ -1190,21 +1421,30 @@ delivered."
     (user-error "Chat buffer is not attached to a session"))
   (let* ((session herdrel-chat--session)
          (start (marker-position herdrel-chat--input-start))
-         (text (string-trim-right (herdrel-chat--input-text) "\n")))
+         (text (string-trim-right (herdrel-chat--input-text) "\n"))
+         (blocked-info (herdrel-chat--blocked-info session))
+         (plan (and blocked-info
+                    (plist-get blocked-info :options)
+                    (herdrel-chat--blocked-answer-plan
+                     session blocked-info text))))
     (unless start
       (user-error "Chat input area is not initialized"))
-    (when (string-empty-p text)
+    (unless (or plan (not (string-empty-p text)))
       (user-error "Nothing to send"))
     (when (herdrel-chat--session-sending session)
       (user-error "A previous message is still being sent"))
     (let ((send-id (cl-incf herdrel-chat--send-counter)))
       (setf (herdrel-chat--session-sending session)
-            (list :id send-id
-                  :text text
-                  :state 'pending
-                  :buffer (current-buffer)
-                  :user-count
-                  (herdrel-chat--count-user-items session)))
+            (append
+             (list :id send-id
+                   :text text
+                   :state 'pending
+                   :buffer (current-buffer)
+                   :user-count
+                   (herdrel-chat--count-user-items session))
+             (when plan
+               (list :question t
+                     :message (plist-get blocked-info :message)))))
       (let ((inhibit-read-only t)
             (buffer-undo-list t))
         (delete-region start (point-max))
@@ -1212,17 +1452,19 @@ delivered."
         (set-buffer-modified-p nil))
       (herdrel-chat--session-notify session)
       (condition-case err
-          (herdrel-chat--session-send-async
-           session text
-           (lambda (result)
-             (herdrel-chat--handle-send-success
-              session send-id result))
-           (lambda (error)
-             (herdrel-chat--handle-send-error
-              session send-id error))
-           (lambda ()
-             (herdrel-chat--handle-send-timeout
-              session send-id)))
+          (if plan
+              (herdrel-chat--send-blocked-plan session plan send-id)
+            (herdrel-chat--session-send-async
+             session text
+             (lambda (result)
+               (herdrel-chat--handle-send-success
+                session send-id result))
+             (lambda (error)
+               (herdrel-chat--handle-send-error
+                session send-id error))
+             (lambda ()
+               (herdrel-chat--handle-send-timeout
+                session send-id))))
         (error
          (let ((restored (herdrel-chat--restore-send-input
                           session text))

@@ -880,16 +880,40 @@
       (remhash address herdrel-chat--session-table)
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-parses-blocked-question ()
+  "Parse fx blocked question and permission status messages."
+  (let ((q (herdrel-chat--parse-blocked-message
+            "Q1 of 3: Which branch? [1] main [2] dev [3] Other (free text)")))
+    (should (equal (plist-get q :place) '(1 3)))
+    (should (equal (plist-get q :prompt) "Which branch?"))
+    (should (equal (mapcar (lambda (o) (plist-get o :number))
+                           (plist-get q :options))
+                   '(1 2 3)))
+    (should (equal (mapcar (lambda (o) (plist-get o :label))
+                           (plist-get q :options))
+                   '("main" "dev" "Other (free text)")))
+    (should (plist-get (nth 2 (plist-get q :options)) :freeform))
+    (should-not (plist-get (car (plist-get q :options)) :freeform)))
+  (let ((p (herdrel-chat--parse-blocked-message
+            "shell.run git push [1] Yes [2] No")))
+    (should-not (plist-get p :place))
+    (should (equal (plist-get p :prompt) "shell.run git push"))
+    (should (equal (mapcar (lambda (o) (plist-get o :label))
+                           (plist-get p :options))
+                   '("Yes" "No")))
+    (should-not (herdrel-chat--blocked-multi-p p))))
+
 (ert-deftest herdrel-chat-blocked-prompt-and-force-send ()
-  "Show a blocked prompt and send answers with force."
+  "Render blocked choices as checkboxes, toggle them, and answer."
   (let* ((address "t-blocked")
          (state (herdrel-state-create))
+         (msg "Q1 of 3: Which environment? [1] staging [2] production [3] Other (free text)")
          (record (list :address address :state "live" :turn 5
                        :status (list :state "blocked" :kind "question"
-                                     :msg "Which environment?")
+                                     :msg msg)
                        :labels (list :herdr.seen "5")))
          (items (list (list :id "a1" :kind 'agent :text "working")))
-         (send-call nil)
+         (rpc-calls nil)
          (buffer (generate-new-buffer " *herdrel-chat-blocked*"))
          (session (herdrel-chat-test--make-session
                    address :session-id "s1" :state "idle" :items items))
@@ -905,24 +929,75 @@
             (herdrel-chat--view-init buffer)
             (herdrel-chat--view-register buffer session)
             (herdrel-chat--view-update buffer session)
-            (should (string-match-p "Agent is blocked" (buffer-string)))
-            (should (string-match-p "question: Which environment?"
+            (should (string-match-p "\\* Blocked: question (Q1 of 3)"
                                     (buffer-string)))
-            (should (string-match-p "core: blocked" header-line-format)))
+            (should (string-match-p "^Which environment\\?$"
+                                    (buffer-string)))
+            (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should (string-match-p "^- \\[ \\] \\[3\\] Other (free text)$"
+                                    (buffer-string)))
+            (should (string-match-p "Toggle any choices" (buffer-string)))
+            ;; Toggle choices: question allows multiple selections.
+            (herdrel-chat--blocked-toggle session 1)
+            (herdrel-chat--blocked-toggle session 2)
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should (string-match-p "^- \\[X\\] \\[2\\] production$"
+                                    (buffer-string)))
+            ;; The rendered choice carries its toggle property.
+            (goto-char (point-min))
+            (should (re-search-forward "^- \\[X\\] \\[1\\]" nil t))
+            (should (eql (get-text-property (match-beginning 0)
+                                            'herdrel-chat-choice)
+                         1))
+            (goto-char (match-beginning 0))
+            (should (eq (key-binding (kbd "RET"))
+                        #'herdrel-chat-toggle-choice-at-point))
+            (should (eq (key-binding (kbd "SPC"))
+                        #'herdrel-chat-toggle-choice-at-point))
+            (should (eq (key-binding [mouse-1])
+                        #'herdrel-chat-toggle-choice-mouse)))
           (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
                     ((symbol-function 'herdrel-rpc-async-request)
                      (lambda (_conn method params &rest args)
-                       (setq send-call (list method params args)))))
+                       (push (list method params) rpc-calls)
+                       (when-let* ((success (plist-get args :success-fn)))
+                         (funcall success (list :turn 6))))))
             (with-current-buffer buffer
-              (goto-char (marker-position herdrel-chat--input-start))
-              (insert "staging")
+              ;; Multiple checked options are sent through the free-text
+              ;; slot selected by key 3.
               (herdrel-chat-send)
-              (should (eq (nth 0 send-call) 'terminal.send))
-              (should (equal (plist-get (nth 1 send-call) :text) "staging"))
-              (should (eq (plist-get (nth 1 send-call) :force) t))
-              ;; Late callback confirms and clears pending.
-              (funcall (plist-get (nth 2 send-call) :success-fn)
-                       (list :turn 6))
+              (should (equal (mapcar #'car rpc-calls)
+                             '(terminal.send terminal.keys)))
+              (let ((keys-call (nth 1 rpc-calls))
+                    (send-call (nth 0 rpc-calls)))
+                (should (equal (append (plist-get (nth 1 keys-call) :keys)
+                                       nil)
+                               '("3")))
+                (should (equal (plist-get (nth 1 send-call) :text)
+                               "staging\nproduction"))
+                (should (eq (plist-get (nth 1 send-call) :force) t)))
+              (should-not (herdrel-chat--session-sending session))
+              ;; Single non-freeform choice sends only its ordinal key.
+              (herdrel-chat--blocked-toggle session 1)
+              (setq rpc-calls nil)
+              (herdrel-chat-send)
+              (should (equal (mapcar #'car rpc-calls) '(terminal.keys)))
+              (should (equal (append (plist-get (nth 1 (nth 0 rpc-calls)) :keys)
+                                     nil)
+                             '("1")))
+              (should-not (herdrel-chat--session-sending session))
+              ;; A typed answer uses the free-text slot and force send.
+              (goto-char (marker-position herdrel-chat--input-start))
+              (insert "custom env")
+              (setq rpc-calls nil)
+              (herdrel-chat-send)
+              (should (equal (mapcar #'car rpc-calls)
+                             '(terminal.send terminal.keys)))
+              (should (equal (plist-get (nth 1 (nth 0 rpc-calls)) :text)
+                             "custom env"))
+              (should (eq (plist-get (nth 1 (nth 0 rpc-calls)) :force) t))
               (should-not (herdrel-chat--session-sending session)))))
       (herdrel-chat--session-cancel-all-timers session)
       (remhash address herdrel-chat--session-table)
