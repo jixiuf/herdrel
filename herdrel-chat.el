@@ -474,7 +474,7 @@ accepted for `revert-buffer' remapping."
     (user-error "Chat buffer is not attached to a live session"))))
 
 (defun herdrel-chat--send-blocked-answer (session info text send-id)
-  "Send SESSION's blocked prompt answer built from INFO and TEXT."
+  "Send SESSION's blocked prompt answer from INFO and TEXT for SEND-ID."
   (let* ((spec (herdrel-chat--session-spec session))
          (answer-fn (plist-get spec :answer)))
     (unless (functionp answer-fn)
