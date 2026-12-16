@@ -75,6 +75,11 @@ or a temporary loss of the connection does not end the terminal."
   "Map Core terminal address (string) -> live Emacs VT buffer.")
 (defvar herdrel--seen-written (make-hash-table :test 'equal)
   "Map address -> last turn number for which we wrote `herdr.seen'.")
+
+(defvar herdrel-seen-visible-functions nil
+  "Functions called when visible buffers may have been seen.
+Each function should mark applicable fresh views seen via
+`herdrel-maybe-mark-seen'.")
 (defvar herdrel--last-status (make-hash-table :test 'equal)
   "Map address -> last computed status word for transition hook detection.")
 (defvar herdrel--reconnect-timer nil "Timer for scheduled reconnect attempt.")
@@ -435,12 +440,14 @@ subsequently drains and closes while the terminal is still live."
                        (not (eq (frame-focus-state fr) nil)))))
               (get-buffer-window-list buffer nil t))))
 
-(defun herdrel-maybe-mark-seen (address &optional force)
+(defun herdrel-maybe-mark-seen (address &optional force buffer)
   "Write `herdr.seen=<turn>' for ADDRESS if visibly shown in a focused frame.
-Writes at most once per turn unless FORCE is non-nil."
+BUFFER defaults to the terminal's VT buffer; callers such as chat
+views may pass their own view buffer.  Writes at most once per turn
+unless FORCE is non-nil."
   (when (and (herdrel-connected-p) herdrel--state (stringp address))
     (when-let* ((rec (herdrel-state-terminal herdrel--state address))
-                (buf (herdrel--live-buffer address))
+                (buf (or buffer (herdrel--live-buffer address)))
                 ((or force (herdrel--buffer-visible-in-focused-frame-p buf))))
       (let* ((turn (or (plist-get rec :turn) 0))
              (cur-seen (herdrel-terminal-field rec 'seen-turn))
@@ -459,7 +466,10 @@ Writes at most once per turn unless FORCE is non-nil."
     (maphash (lambda (addr buf)
                (when (herdrel--buffer-visible-in-focused-frame-p buf)
                  (herdrel-maybe-mark-seen addr)))
-             herdrel--buffers)))
+             herdrel--buffers)
+    (condition-case nil
+        (run-hooks 'herdrel-seen-visible-functions)
+      (error nil))))
 
 ;;; Session hooks
 
