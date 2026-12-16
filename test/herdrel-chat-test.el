@@ -482,43 +482,104 @@
       (should-error (herdrel-chat-open-terminal "t8") :type 'user-error))))
 
 (ert-deftest herdrel-chat-send-and-input-protection ()
-  "Send the editable input and keep it on failure."
-  (let* ((sent nil)
-         (fail nil)
-         (buffer (generate-new-buffer " *herdrel-chat-send*"))
+  "Send asynchronously, restore on rejection, and verify ambiguous sends."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-send*"))
+         (initial-items (list (list :id "u1" :kind 'user :text "hello")))
+         (sent-calls nil)
+         (fetch-calls nil)
          (session (herdrel-chat-test--make-session
                    "t7"
                    :session-id "s1"
                    :state "idle"
-                   :items (list (list :id "u1" :kind 'user :text "hello")))))
+                   :items initial-items)))
+    (setf (herdrel-chat--session-spec session)
+          (list :fetch (lambda (_ctx cb)
+                         (push cb fetch-calls))
+                :send (lambda (_ctx text on-success on-error on-timeout)
+                        (push (list text on-success on-error on-timeout)
+                              sent-calls))))
     (unwind-protect
-        (cl-letf (((symbol-function 'herdrel-send-text)
-                   (lambda (_address text &optional _force)
-                     (if fail (error "terminal is blocked") (setq sent text)))))
-          (with-current-buffer buffer
-            (herdrel-chat-mode)
-            (setq-local herdrel-chat--session session)
-            (herdrel-chat--view-init buffer)
-            (herdrel-chat--render-items buffer (herdrel-chat--session-items session))
-            (herdrel-chat--view-register buffer session)
-            ;; Empty input is rejected.
-            (should-error (herdrel-chat-send) :type 'user-error)
-            ;; Prompt/transcript protection does not block typing.
-            (goto-char (marker-position herdrel-chat--input-start))
-            (insert "continue\nwith tests\n")
-            (should (equal (herdrel-chat--input-text) "continue\nwith tests\n"))
-            (herdrel-chat-send)
-            (should (equal sent "continue\nwith tests"))
-            (should (equal (herdrel-chat--input-text) ""))
-            (should-not (buffer-modified-p))
-            (should (string-match-p "^\* You$" (buffer-string)))
-            ;; Failure keeps the input text.
-            (goto-char (marker-position herdrel-chat--input-start))
-            (insert "retry me")
-            (setq fail t)
-            (should-error (herdrel-chat-send) :type 'user-error)
-            (should (equal (herdrel-chat--input-text) "retry me"))
-            (should (string-match-p "^\* You$" (buffer-string))))
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--session session)
+          (setq-local herdrel-chat--address "t7")
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer initial-items)
+          (herdrel-chat--view-register buffer session)
+          ;; Empty input is rejected.
+          (should-error (herdrel-chat-send) :type 'user-error)
+          ;; Prompt/transcript protection does not block typing.
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "continue\nwith tests\n")
+          (should (equal (herdrel-chat--input-text) "continue\nwith tests\n"))
+          (herdrel-chat-send)
+          (should (equal (nth 0 (car sent-calls))
+                         "continue\nwith tests"))
+          ;; The input is cleared immediately while delivery is pending.
+          (should (equal (herdrel-chat--input-text) ""))
+          (should (herdrel-chat--session-sending session))
+          (should (string-match-p "send: pending" header-line-format))
+          ;; A second submission is refused while the first is pending.
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "next")
+          (should-error (herdrel-chat-send) :type 'user-error)
+          (should (equal (herdrel-chat--input-text) "next"))
+          (herdrel-chat-clear-input)
+          ;; Success clears the pending send.
+          (funcall (nth 1 (car sent-calls)) (list :turn 2))
+          (should-not (herdrel-chat--session-sending session))
+          (should-not (string-match-p "send: pending" header-line-format))
+          ;; Definite rejection restores the input.
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "retry me")
+          (herdrel-chat-send)
+          (should (equal (herdrel-chat--input-text) ""))
+          (funcall (nth 2 (car sent-calls))
+                   (list :code -32600 :message "terminal is blocked"))
+          (should (equal (herdrel-chat--input-text) "retry me"))
+          (should-not (herdrel-chat--session-sending session))
+          (should (string-match-p "Send failed: terminal is blocked"
+                                  (herdrel-chat--session-last-error session)))
+          ;; Timeout is ambiguous: input stays cleared until a fresh snapshot
+          ;; confirms it is absent; then it is restored once.
+          (herdrel-chat-clear-input)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "ambiguous text")
+          (herdrel-chat-send)
+          (funcall (nth 3 (car sent-calls)))
+          (should (eq (plist-get (herdrel-chat--session-sending session) :state)
+                      'verifying))
+          (should (equal (herdrel-chat--input-text) ""))
+          (should (string-match-p "send: verifying" header-line-format))
+          (should fetch-calls)
+          (funcall (pop fetch-calls)
+                   (list :ok t :session-id "s1" :state "idle" :history-len 1
+                         :items initial-items))
+          (should (equal (herdrel-chat--input-text) "ambiguous text"))
+          (should-not (herdrel-chat--session-sending session))
+          (should (string-match-p "timed out"
+                                  (herdrel-chat--session-last-error session)))
+          ;; A timed-out send that appears in the transcript is confirmed,
+          ;; not restored.
+          (herdrel-chat-clear-input)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "confirmed text")
+          (herdrel-chat-send)
+          (funcall (nth 3 (car sent-calls)))
+          (should (eq (plist-get (herdrel-chat--session-sending session) :state)
+                      'verifying))
+          (should fetch-calls)
+          (funcall (pop fetch-calls)
+                   (list :ok t :session-id "s1" :state "idle" :history-len 2
+                         :items (append initial-items
+                                        (list (list :id "u2" :kind 'user
+                                                    :text "confirmed text")
+                                              (list :id "a2" :kind 'agent
+                                                    :text "ack")))))
+          (should (equal (herdrel-chat--input-text) ""))
+          (should-not (herdrel-chat--session-sending session))
+          (should-not (herdrel-chat--session-last-error session))
+          ;; Keys are inherited normally in the editable input area.
           (should (eq (lookup-key herdrel-chat-mode-map (kbd "C-c C-c"))
                       #'herdrel-chat-send))
           (should (eq (lookup-key herdrel-chat-mode-map
@@ -526,6 +587,7 @@
                       #'herdrel-chat-refresh))
           (should-not (lookup-key herdrel-chat-mode-map (kbd "g")))
           (should-not (lookup-key herdrel-chat-mode-map (kbd "q"))))
+      (herdrel-chat--session-cancel-all-timers session)
       (remhash "t7" herdrel-chat--session-table)
       (kill-buffer buffer))))
 
