@@ -100,6 +100,66 @@
     (should (> (length command) 160))
     (should (equal (herdrel-fx-tool-summary args "shell") command))))
 
+(ert-deftest herdrel-fx-parses-tool-output ()
+  "Parse finished tool results, including JSON shell output and live previews."
+  (let* ((detail (concat
+                  "{\"kind\":\"session_detail\",\"history_len\":1,\"history\":[{"
+                  "\"kind\":\"assistant\",\"user\":{\"text\":\"q\"},\"assistant\":\"a\","
+                  "\"execution\":{\"tool_steps\":[{\"tool_calls\":[{"
+                  "\"id\":\"c1\",\"name\":\"shell\","
+                  "\"arguments_json\":\"{\\\"command\\\":\\\"git status\\\"}\"}],"
+                  "\"tool_results\":[{\"tool_call_id\":\"c1\",\"tool_name\":\"shell\","
+                  "\"status\":\"success\",\"output\":"
+                  "\"{\\\"state\\\":\\\"completed\\\",\\\"exit_code\\\":0,"
+                  "\\\"output_delta\\\":\\\" M file\\\\n\\\"}\"}]}]}}]}"))
+         (tool (car (cl-remove-if-not
+                     (lambda (item) (eq (plist-get item :kind) 'tool))
+                     (herdrel-fx-items detail)))))
+    (should (equal (plist-get tool :summary) "git status"))
+    (should (equal (plist-get tool :output) " M file\n")))
+  ;; A live preview can cut JSON mid-string; decode the prefix and mark it.
+  (should (equal (herdrel-fx--tool-output-text
+                  (concat "{\"state\":\"completed\","
+                          "\"output_truncated\":true,"
+                          "\"output_delta\":\"line1\\nline2"))
+                 "line1\nline2\n... [output truncated]"))
+  (let* ((log (concat
+               "{\"kind\":\"item\",\"seq\":1,\"turn\":2,"
+               "\"type\":\"tool_running\",\"data\":{\"call_id\":\"c1\","
+               "\"tool_name\":\"shell\","
+               "\"arguments_json\":\"{\\\"command\\\":\\\"echo hi\\\"}\"}}\n"
+               "{\"kind\":\"item\",\"seq\":2,\"turn\":2,"
+               "\"type\":\"tool_result\",\"data\":{\"call_id\":\"c1\","
+               "\"status\":\"success\",\"preview\":"
+               "\"{\\\"state\\\":\\\"completed\\\",\\\"output_delta\\\":\\\"hi\\\\n\\\"}\"}}\n"))
+         (turn (herdrel-fx-parse-live-turn log))
+         (tool (car (cl-remove-if-not
+                     (lambda (item) (eq (plist-get item :kind) 'tool))
+                     (plist-get turn :items)))))
+    (should (equal (plist-get tool :output) "hi\n"))))
+
+(ert-deftest herdrel-chat-renders-tool-output-when-enabled ()
+  "Render tool output as an escaped Org example block only when enabled."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-tool-output*"))
+        (items (list (list :id "t" :kind 'tool :name "shell"
+                           :summary "git status"
+                           :output " M file\n* keep\n#+TITLE\n"
+                           :state 'done))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
+          (should-not (string-match-p "#\\+begin_example" (buffer-string)))
+          (let ((herdrel-chat-show-tool-output t))
+            (herdrel-chat--render-items buffer items))
+          (should (string-match-p "#\\+begin_example" (buffer-string)))
+          (should (string-match-p "^ M file$" (buffer-string)))
+          (should (string-match-p "^,\\* keep$" (buffer-string)))
+          (should (string-match-p "^,#\\+TITLE$" (buffer-string)))
+          (should (string-match-p "#\\+end_example" (buffer-string))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-fx-items-from-history ()
   "Build fx chat items from finished turns and their tools."
   (let* ((items (herdrel-fx-items

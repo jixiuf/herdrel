@@ -60,6 +60,11 @@ Smaller values read faster from large sessions."
   :type 'boolean
   :group 'herdrel)
 
+(defcustom herdrel-chat-show-tool-output nil
+  "When non-nil, render each tool call's output in an Org example block."
+  :type 'boolean
+  :group 'herdrel)
+
 (defcustom herdrel-chat-refresh-debounce 0.05
   "Seconds to coalesce multiple Core events before refreshing a session."
   :type 'number
@@ -153,6 +158,9 @@ pasting, so this should stay well above that limit."
 (defvar-local herdrel-chat--item-markers nil
   "Markers at the start of each rendered transcript item.")
 
+(defvar-local herdrel-chat--render-options nil
+  "Tool rendering options used for the current chat transcript.")
+
 (defun herdrel-chat--single-line (text)
   "Return TEXT flattened to one line, or an empty string."
   (if (stringp text)
@@ -203,7 +211,8 @@ pasting, so this should stay well above that limit."
        (let ((name (or (plist-get item :name) "tool"))
              (summary (plist-get item :summary))
              (state (plist-get item :state))
-             (input (plist-get item :input)))
+             (input (plist-get item :input))
+             (output (plist-get item :output)))
          (herdrel-chat--insert-heading
           (format "** Tool: %s%s" name
                   (cond ((eq state 'running) " (running)")
@@ -216,6 +225,17 @@ pasting, so this should stay well above that limit."
          (when (and herdrel-chat-show-tool-input
                     (stringp input) (not (string-empty-p input)))
            (insert "#+begin_src json\n" input "\n#+end_src\n"))
+         (when (and herdrel-chat-show-tool-output
+                    (stringp output)
+                    (not (string-blank-p output)))
+           (insert "#+begin_example\n")
+           (dolist (line (split-string
+                          (string-trim-right
+                           (replace-regexp-in-string "\r" "" output)
+                           "\n+")
+                          "\n"))
+             (insert (herdrel-org-escape-block-line line) "\n"))
+           (insert "#+end_example\n"))
          (insert "\n")))
       ('blocked
        (let* ((title (or (plist-get item :title) "blocked"))
@@ -268,9 +288,14 @@ pasting, so this should stay well above that limit."
 Items that already match the rendered prefix are left untouched."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let* ((old (or herdrel-chat--rendered-items nil))
+      (let* ((options (list herdrel-chat-show-tool-input
+                            herdrel-chat-show-tool-output))
+             (options-changed (not (equal options
+                                          herdrel-chat--render-options)))
+             (old (unless options-changed
+                    (or herdrel-chat--rendered-items nil)))
              (markers (or herdrel-chat--item-markers nil))
-             (old-len (length old))
+             (old-len (if options-changed (length markers) (length old)))
              (new-len (length items))
              (k 0))
         (while (and (< k old-len) (< k new-len)
@@ -302,6 +327,7 @@ Items that already match the rendered prefix are left untouched."
                 (setq markers (append markers new-markers))))
             (setq-local herdrel-chat--rendered-items items)
             (setq-local herdrel-chat--item-markers markers)
+            (setq-local herdrel-chat--render-options options)
             (set-buffer-modified-p modified)))))))
 
 (defun herdrel-chat--core-record (session)
@@ -545,6 +571,7 @@ Each option is a plist (:number N :label TEXT :freeform BOOL)."
                     (copy-marker (point-min) t))
         (setq-local herdrel-chat--rendered-items nil)
         (setq-local herdrel-chat--item-markers nil)
+        (setq-local herdrel-chat--render-options nil)
         (goto-char (marker-position herdrel-chat--input-start))
         (set-buffer-modified-p nil)))))
 
