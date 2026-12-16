@@ -34,6 +34,7 @@
 ;; - `herdrel-ui': terminal/machine list buffers and menus
 ;; - `herdrel-extras': compose, `project.el', bookmarks/desktop, mode-line,
 ;;   TRAMP, file upload, and optional Evil integration
+;; - `herdrel-chat': Org chat view for fx sessions
 ;;
 ;; Autoloaded commands in `herdrel-session', `herdrel-commands', `herdrel-ui' and
 ;; `herdrel-extras' can also be invoked independently without loading this
@@ -44,6 +45,7 @@
 (require 'herdrel-core)
 (require 'herdrel-commands)
 (require 'herdrel-ui)
+(require 'herdrel-chat)
 (require 'herdrel-extras)
 
 (provide 'herdrel)

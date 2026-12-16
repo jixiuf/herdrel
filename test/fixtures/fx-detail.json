@@ -1,0 +1,11 @@
+{"kind":"session_detail","id":"WW_3BCVrqX5w","created_at_ms":1,"updated_at_ms":2,
+ "history_len":3,"first_turn":1,"conversation_language":"und-Latn","history":[
+  {"kind":"assistant","user":{"text":"run the tests","images":[]},"assistant":"All green.",
+   "completed_tool_names":[],
+   "tool_call":{"id":"call_1","name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"just test\"}"},
+   "execution":{"schema_version":3,"tool_steps":[
+     {"assistant":"Let me look.","tool_calls":[{"id":"call_1","name":"shell","arguments_json":"{\"action\":\"run\",\"command\":\"just test\"}"}]}],
+   "files":[{"path":"/w/a.kt","action":"write"},{"path":"/w/b.kt","action":"read"}]}},
+  {"kind":"interrupted","user":{"text":"stop","images":[{"kind":"png"}]},"assistant":null},
+  {"kind":"assistant","user":{"text":"and the build?","images":[]},"assistant":"Also fine."}
+]}

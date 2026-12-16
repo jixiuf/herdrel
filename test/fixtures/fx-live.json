@@ -1,0 +1,7 @@
+{"kind":"live_sessions","count":1,"sessions":[
+  {"id":"WW_3BCVrqX5w","title":"android says herdr","workspace_root":"/work/repo",
+   "saved_model":"deepseek-flash","state":"working","pid":3469,
+   "created_at_ms":1797042999184,"updated_at_ms":1797058568869,
+   "agents":[{"name":"claude","address":"WW_3BCVrqX5w/claude","id":"tuMNF1wWkMjn","state":"idle",
+              "agents":[{"name":"claude","address":"WW_3BCVrqX5w/claude/claude","id":"zyFRTBGI75nF","state":"working","agents":[]}]}]}
+]}

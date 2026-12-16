@@ -1,0 +1,445 @@
+;;; herdrel-fx.el --- fx session parsing for Herdrel -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Pure parsing helpers for the fx coding agent's JSON CLI output and its
+;; session log.  Nothing here talks to Core or touches buffers; the chat
+;; view in `herdrel-chat.el' feeds fx's answers into these functions.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+
+(declare-function herdrel-terminal-field "herdrel-state" (record field))
+
+(defun herdrel-fx--parse-json (text)
+  "Parse JSON TEXT with plist objects and list arrays, or return nil."
+  (when (and (stringp text) (not (string-blank-p text)))
+    (ignore-errors
+      (json-parse-string (string-trim text)
+                         :object-type 'plist
+                         :array-type 'list
+                         :null-object nil
+                         :false-object :json-false))))
+
+(defun herdrel-fx--first-object (out)
+  "Return the JSON object printed in OUT, or nil.
+Accepts the whole output as one object, or the first line that starts
+with a brace after a login shell greeting."
+  (when (stringp out)
+    (let ((text (string-trim out)))
+      (unless (string-empty-p text)
+        (let ((obj (herdrel-fx--parse-json text)))
+          (if (consp obj)
+              obj
+            (let ((start (string-search "{" text)))
+              (when start
+                (let ((parsed (herdrel-fx--parse-json (substring text start))))
+                  (and (consp parsed) parsed))))))))))
+
+(defun herdrel-fx--str (obj key)
+  "Return string field KEY of plist OBJ, or nil."
+  (let ((value (and (listp obj) (plist-get obj key))))
+    (and (stringp value) value)))
+
+(defun herdrel-fx--int (obj key)
+  "Return integer field KEY of plist OBJ, or nil."
+  (let ((value (and (listp obj) (plist-get obj key))))
+    (cond
+     ((integerp value) value)
+     ((and (floatp value) (= value (truncate value))) (truncate value))
+     ((and (stringp value) (string-match-p "\\`[0-9]+\\'" value))
+      (string-to-number value))
+     (t nil))))
+
+(defun herdrel-fx--one-line (text)
+  "Return the first nonempty line of TEXT, trimmed and truncated."
+  (when (and (stringp text) (not (string-blank-p text)))
+    (let* ((line (car (split-string (string-trim text) "\n")))
+           (clean (string-trim (or line ""))))
+      (unless (string-empty-p clean)
+        (if (> (length clean) 160) (substring clean 0 160) clean)))))
+
+(defun herdrel-fx--normalize-dir (path)
+  "Return PATH without a trailing slash, or nil when not a string."
+  (when (and (stringp path) (not (string-empty-p path)))
+    (directory-file-name path)))
+
+(defun herdrel-fx-tool-summary (arguments name)
+  "Return the one-line summary for tool call ARGUMENTS and NAME.
+Parse ARGUMENTS as a JSON object and prefer command, path, query,
+url, pattern and cmd; fall back to NAME."
+  (let ((obj (and (stringp arguments) (herdrel-fx--first-object arguments)))
+        found)
+    (when (listp obj)
+      (dolist (key '("command" "path" "query" "url" "pattern" "cmd"))
+        (unless found
+          (let ((value (plist-get obj (intern (concat ":" key)))))
+            (when (and (stringp value) (not (string-empty-p value)))
+              (setq found (herdrel-fx--one-line value)))))))
+    (or found
+        (and (stringp name) (not (string-empty-p name)) name))))
+
+(defun herdrel-fx--subagent (agent)
+  "Convert JSON AGENT plist to a sub-agent plist, or nil."
+  (when (listp agent)
+    (let ((name (herdrel-fx--str agent :name)))
+      (when (and name (not (string-empty-p name)))
+        (list :name name
+              :address (or (herdrel-fx--str agent :address) "")
+              :id (or (herdrel-fx--str agent :id) "")
+              :state (or (herdrel-fx--str agent :state) "")
+              :agents (herdrel-fx--subagents (plist-get agent :agents)))))))
+
+(defun herdrel-fx--subagents (agents)
+  "Return AGENTS as a list of sub-agent plists with nested :agents."
+  (when (listp agents)
+    (delq nil (mapcar #'herdrel-fx--subagent agents))))
+
+(defun herdrel-fx--live-session (session)
+  "Convert JSON SESSION plist to a session plist, or nil."
+  (when (listp session)
+    (let ((id (herdrel-fx--str session :id)))
+      (when (and id (not (string-empty-p id)))
+        (let ((model (herdrel-fx--str session :saved_model)))
+          (list :id id
+                :pid (herdrel-fx--int session :pid)
+                :title (or (herdrel-fx--str session :title) "")
+                :state (or (herdrel-fx--str session :state) "")
+                :model (and model (not (string-empty-p model)) model)
+                :workspace-root (herdrel-fx--str session :workspace_root)
+                :agents (herdrel-fx--subagents (plist-get session :agents))))))))
+
+(defun herdrel-fx-parse-live (out)
+  "Parse `fx sessions --live --json' output OUT into session plists.
+Each session plist has :id, :pid, :title, :state, :model,
+:workspace-root and :agents."
+  (let* ((obj (herdrel-fx--first-object out))
+         (sessions (and (listp obj) (plist-get obj :sessions))))
+    (when (listp sessions)
+      (delq nil (mapcar #'herdrel-fx--live-session sessions)))))
+
+(defun herdrel-fx-select-session (sessions pid cwd)
+  "Select an fx session from SESSIONS for terminal PID and CWD.
+Prefer a session whose pid is PID, then one whose workspace root matches
+CWD, then the only session when there is exactly one.  Return nil when
+no unambiguous session can be found."
+  (let* ((sessions (delq nil sessions))
+         (by-pid (and (integerp pid)
+                      (cl-find-if (lambda (session)
+                                    (eql (plist-get session :pid) pid))
+                                  sessions))))
+    (or by-pid
+        (let ((dir (herdrel-fx--normalize-dir cwd)))
+          (and dir
+               (cl-find-if
+                (lambda (session)
+                  (equal (herdrel-fx--normalize-dir
+                          (plist-get session :workspace-root))
+                         dir))
+                sessions)))
+        (and (= (length sessions) 1) (car sessions)))))
+
+(defun herdrel-fx-terminal-pid (record)
+  "Return the foreground or terminal pid stored on terminal RECORD, or nil."
+  (let ((pid (or (plist-get (plist-get record :foreground) :pid)
+                 (plist-get record :pid))))
+    (and (integerp pid) (> pid 0) pid)))
+
+(defun herdrel-fx--argv-program (argv)
+  "Return the basename of the first string in ARGV, or nil."
+  (let ((first (and (sequencep argv) (> (length argv) 0) (aref argv 0))))
+    (and (stringp first) (not (string-empty-p first))
+         (file-name-nondirectory first))))
+
+(defun herdrel-fx-terminal-p (record)
+  "Return non-nil when terminal RECORD appears to be running fx."
+  (when (listp record)
+    (let ((names (delq nil
+                       (list (herdrel-terminal-field record 'agent)
+                             (herdrel-terminal-field record 'program)
+                             (herdrel-terminal-field record 'process)
+                             (herdrel-fx--argv-program
+                              (plist-get (plist-get record :foreground) :argv))
+                             (herdrel-fx--argv-program
+                              (plist-get record :argv))))))
+      (cl-some (lambda (name)
+                 (and (stringp name)
+                      (equal (downcase name) "fx")))
+               names))))
+
+(defun herdrel-fx--files-notice (files)
+  "Return a notice text for FILES list of execution file plists, or nil."
+  (let* ((paths (delq nil
+                      (delete-dups
+                       (mapcar (lambda (file)
+                                 (and (listp file)
+                                      (let ((path (herdrel-fx--str file :path)))
+                                        (and path (not (string-blank-p path)) path))))
+                               files))))
+         (total (length paths)))
+    (when (> total 0)
+      (let* ((shown (cl-subseq paths 0 (min 4 total)))
+             (names (mapconcat (lambda (path) (file-name-nondirectory path))
+                               shown ", "))
+             (more (- total (length shown))))
+        (format "%d file%s: %s%s"
+                total
+                (if (= total 1) "" "s")
+                names
+                (if (> more 0) (format " and %d more" more) ""))))))
+
+(defun herdrel-fx--step (step)
+  "Convert a JSON tool STEP plist to a step plist, or nil."
+  (when (listp step)
+    (let* ((raw-calls (plist-get step :tool_calls))
+           (calls (when (listp raw-calls)
+                    (delq nil
+                          (mapcar
+                           (lambda (call)
+                             (when (listp call)
+                               (let ((name (herdrel-fx--str call :name)))
+                                 (when (and name (not (string-empty-p name)))
+                                   (list :id (herdrel-fx--str call :id)
+                                         :name name
+                                         :arguments-json
+                                         (herdrel-fx--str call :arguments_json))))))
+                           raw-calls)))))
+      (list :assistant (herdrel-fx--str step :assistant)
+            :calls calls))))
+
+(defun herdrel-fx--steps (entry)
+  "Return the tool steps of fx history ENTRY as a list of plists.
+Each step has :assistant and :calls; each call has :id, :name and
+:arguments-json."
+  (let* ((execution (plist-get entry :execution))
+         (raw (and (listp execution) (plist-get execution :tool_steps))))
+    (when (listp raw)
+      (delq nil (mapcar #'herdrel-fx--step raw)))))
+
+(defun herdrel-fx--call-item (id call)
+  "Return a tool item ID for CALL plist, or nil.
+CALL has :name and :arguments-json."
+  (let ((name (and (listp call) (plist-get call :name)))
+        (arguments (and (listp call) (plist-get call :arguments-json))))
+    (when (and (stringp name) (not (string-empty-p name)))
+      (list :id id
+            :kind 'tool
+            :name name
+            :summary (herdrel-fx-tool-summary arguments name)
+            :input arguments
+            :state 'done))))
+
+(defun herdrel-fx--turn-items (entry index)
+  "Return chat items for fx history ENTRY at zero-based INDEX."
+  (when (listp entry)
+    (let* ((user (plist-get entry :user))
+           (user-text (or (herdrel-fx--str user :text) ""))
+           (images (let ((raw (and (listp user) (plist-get user :images))))
+                     (if (listp raw) (length raw) 0)))
+           (assistant-raw (plist-get entry :assistant))
+           (assistant (and (stringp assistant-raw)
+                           (not (string-blank-p assistant-raw))
+                           assistant-raw))
+           (steps (herdrel-fx--steps entry))
+           (interrupted (equal (herdrel-fx--str entry :kind) "interrupted"))
+           (execution (plist-get entry :execution))
+           (files (and (listp execution) (plist-get execution :files)))
+           (items nil))
+      (when (or (not (string-empty-p user-text)) (> images 0))
+        (push (list :id (format "fx-%d-user" index)
+                    :kind 'user :text user-text :images images)
+              items))
+      (if steps
+          (cl-loop
+           for step in steps
+           for j from 0
+           do (let ((say (plist-get step :assistant)))
+                (when (and (stringp say) (not (string-blank-p say)))
+                  (push (list :id (format "fx-%d-say-%d" index j)
+                              :kind 'agent :text say)
+                        items)))
+              (cl-loop
+               for call in (plist-get step :calls)
+               for k from 0
+               do (let ((item (herdrel-fx--call-item
+                               (format "fx-%d-tool-%d-%d" index j k)
+                               call)))
+                    (when item (push item items)))))
+        (let ((call (plist-get entry :tool_call)))
+          (when (and (listp call) (herdrel-fx--str call :name))
+            (let ((item (herdrel-fx--call-item
+                         (format "fx-%d-tool-0" index)
+                         (list :name (herdrel-fx--str call :name)
+                               :arguments-json (herdrel-fx--str call :arguments_json)))))
+              (when item (push item items))))))
+      (when interrupted
+        (push (list :id (format "fx-%d-stop" index)
+                    :kind 'notice :text "interrupted")
+              items))
+      (when-let* ((notice (herdrel-fx--files-notice files)))
+        (push (list :id (format "fx-%d-files" index)
+                    :kind 'notice :text notice)
+              items))
+      (when assistant
+        (push (list :id (format "fx-%d-agent" index)
+                    :kind 'agent :text assistant)
+              items))
+      (nreverse items))))
+
+(defun herdrel-fx-items (out)
+  "Return chat items parsed from `fx session <id> --json' output OUT.
+Each item is a plist with :id, :kind and kind-specific keys."
+  (let* ((obj (herdrel-fx--first-object out))
+         (history (and (listp obj) (plist-get obj :history))))
+    (when (listp history)
+      (cl-loop
+       for entry in history
+       for index from 0
+       when (listp entry)
+       append (herdrel-fx--turn-items entry index)))))
+
+(defun herdrel-fx--log-entry (line)
+  "Parse one JSON log LINE into a plist, or nil."
+  (when (and (stringp line)
+             (string-prefix-p "{" (string-trim-left line)))
+    (let ((obj (herdrel-fx--parse-json line)))
+      (and (listp obj) obj))))
+
+(defun herdrel-fx--append-item (state item)
+  "Append ITEM to the mutable list STATE and return its cons cell."
+  (let ((cell (list item)))
+    (if (cdr state)
+        (setcdr (cdr state) cell)
+      (setcar state cell))
+    (setcdr state cell)
+    cell))
+
+(defun herdrel-fx--live-entry (entry state tools settled streaming-cell)
+  "Apply one live log ENTRY to the mutable live turn state.
+STATE holds the item cells, TOOLS maps call ids to their item cells,
+SETTLED maps finished call ids to t, and STREAMING-CELL is the current
+streaming assistant cell or nil.  Return the updated STREAMING-CELL."
+  (let* ((seq (format "%s" (plist-get entry :seq)))
+         (data (plist-get entry :data))
+         (type (herdrel-fx--str entry :type)))
+    (if (not (listp data))
+        streaming-cell
+      (cond
+       ((equal type "user")
+        (let* ((text (herdrel-fx--str data :text))
+               (raw (plist-get data :images))
+               (images (if (listp raw) (length raw) 0)))
+          (when (and (stringp text) (not (string-blank-p text)))
+            (herdrel-fx--append-item
+             state (list :id "fx-live-user" :kind 'user
+                         :text text :images images))))
+        streaming-cell)
+       ((equal type "assistant")
+        (let ((text (herdrel-fx--str data :text)))
+          (when (and (stringp text) (not (string-blank-p text)))
+            (let ((streamed (and streaming-cell
+                                 (plist-get (car streaming-cell) :text))))
+              (unless (and streamed
+                           (equal (string-trim streamed)
+                                  (string-trim text)))
+                (herdrel-fx--append-item
+                 state (list :id (concat "fx-live-" seq)
+                             :kind 'agent :text text))))))
+        nil)
+       ((equal type "assistant_running")
+        (let ((text (herdrel-fx--str data :text)))
+          (if (or (not (stringp text)) (string-blank-p text))
+              streaming-cell
+            (if (and streaming-cell
+                     (eq (plist-get (car streaming-cell) :kind) 'agent))
+                (let ((id (plist-get (car streaming-cell) :id)))
+                  (setcar streaming-cell (list :id id :kind 'agent :text text))
+                  streaming-cell)
+              (herdrel-fx--append-item
+               state (list :id (concat "fx-live-" seq)
+                           :kind 'agent :text text))))))
+       ((member type '("tool_running" "tool_call"))
+        (let ((call (herdrel-fx--str data :call_id))
+              (name (herdrel-fx--str data :tool_name))
+              (arguments (herdrel-fx--str data :arguments_json)))
+          (when (and call (not (string-empty-p call))
+                     (not (gethash call tools))
+                     name (not (string-empty-p name)))
+            (let ((cell (herdrel-fx--append-item
+                         state
+                         (list :id (concat "fx-live-tool-" call)
+                               :kind 'tool
+                               :call-id call
+                               :name name
+                               :summary (herdrel-fx-tool-summary arguments name)
+                               :input arguments
+                               :state 'running))))
+              (puthash call cell tools)))
+          streaming-cell))
+       ((equal type "tool_result")
+        (let ((call (herdrel-fx--str data :call_id)))
+          (when (and call (not (string-empty-p call)))
+            (puthash call t settled)))
+        streaming-cell)
+       (t streaming-cell)))))
+
+(defun herdrel-fx--live-turn-items (in-turn turn)
+  "Return the live turn plist for entries IN-TURN and TURN number."
+  (let* ((state (cons nil nil))
+         (tools (make-hash-table :test #'equal))
+         (settled (make-hash-table :test #'equal))
+         (streaming-cell nil))
+    (dolist (entry in-turn)
+      (setq streaming-cell
+            (herdrel-fx--live-entry entry state tools settled streaming-cell)))
+    (maphash
+     (lambda (call cell)
+       (when (gethash call settled)
+         (let ((item (copy-sequence (car cell))))
+           (setcar cell (plist-put item :state 'done)))))
+     tools)
+    (let* ((all (herdrel-fx--cells-list (car state)))
+           (count (length all)))
+      (when all
+        (list :turn turn
+              :items (if (> count 80)
+                         (cl-subseq all (- count 80))
+                       all))))))
+
+(defun herdrel-fx-parse-live-turn (log)
+  "Parse fx session log text LOG into the turn currently in progress.
+Return nil when LOG has no item yet, else a plist with :turn and
+:items for the newest turn."
+  (let* ((entries (delq nil
+                        (mapcar #'herdrel-fx--log-entry
+                                (split-string (or log "") "\n"))))
+         (items (cl-remove-if-not
+                 (lambda (entry)
+                   (equal (herdrel-fx--str entry :kind) "item"))
+                 entries))
+         (last (car (last items)))
+         (turn (and last (plist-get last :turn))))
+    (when (integerp turn)
+      (let ((in-turn (cl-remove-if-not
+                      (lambda (entry)
+                        (equal (plist-get entry :turn) turn))
+                      items)))
+        (when in-turn
+          (herdrel-fx--live-turn-items in-turn turn))))))
+
+(defun herdrel-fx--cells-list (head)
+  "Return the items of the cons cell list HEAD as a list."
+  (let ((items nil)
+        (cursor head))
+    (while cursor
+      (push (car cursor) items)
+      (setq cursor (cdr cursor)))
+    (nreverse items)))
+
+(provide 'herdrel-fx)
+;;; herdrel-fx.el ends here
