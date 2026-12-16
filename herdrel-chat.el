@@ -85,6 +85,13 @@ Smaller values read faster from large sessions."
   :type 'number
   :group 'herdrel)
 
+(defcustom herdrel-chat-send-timeout 90
+  "Seconds to wait for Core `terminal.send' to finish delivering text.
+Core may wait up to about 60 seconds for a person's draft before
+pasting, so this should stay well above that limit."
+  :type 'number
+  :group 'herdrel)
+
 (defface herdrel-chat-prompt
   '((t :inherit font-lock-keyword-face))
   "Face for the chat input prompt."
@@ -99,7 +106,7 @@ Smaller values read faster from large sessions."
   live-turn live-items finished-turn items
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
   poll-timer debounce-timer views last-error (loaded nil) (stale t)
-  (catchup-attempts 0) verify-needed verify-pending)
+  (catchup-attempts 0) verify-needed verify-pending (sending nil))
 
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
@@ -115,6 +122,9 @@ Smaller values read faster from large sessions."
 
 (defvar herdrel-chat--hook-installed nil
   "Non-nil once the Core state hook has been installed.")
+
+(defvar herdrel-chat--send-counter 0
+  "Monotonic counter used to identify chat send attempts.")
 
 (defvar-local herdrel-chat--address nil
   "Terminal address this chat buffer follows.")
@@ -275,6 +285,13 @@ Items that already match the rendered prefix are left untouched."
                     (t 'herdrel-status-idle))))
         (propertize text 'face face)))))
 
+(defun herdrel-chat--send-status-part (session)
+  "Return a send status part for SESSION, or nil."
+  (when-let* ((sending (herdrel-chat--session-sending session)))
+    (if (eq (plist-get sending :state) 'verifying)
+        "send: verifying"
+      "send: pending")))
+
 (defun herdrel-chat--status-line (session)
   "Return the status line text for chat SESSION."
   (let* ((address (herdrel-chat--session-address session))
@@ -293,6 +310,7 @@ Items that already match the rendered prefix are left untouched."
                                  (not (string-empty-p model))
                                  model)
                             (herdrel-chat--core-status-part session)
+                            (herdrel-chat--send-status-part session)
                             (and (null id)
                                  (null state)
                                  (not error)
@@ -612,6 +630,7 @@ LIVE-P non-nil means the failing callback was a live poll."
             (setf (herdrel-chat--session-stale session) nil)))
           (herdrel-chat--session-notify session)
           (unless (or pending catchup verify)
+            (herdrel-chat--reconcile-sending session)
             (herdrel-chat--maybe-mark-seen-for-session session)))
         (herdrel-chat--session-after-fetch session)))))
 
@@ -872,13 +891,25 @@ session generation while it was in flight."
   (setq-local herdrel-chat--rendered-items nil)
   (setq-local herdrel-chat--item-markers nil))
 
-(defun herdrel-chat--session-send (session text)
-  "Send TEXT through SESSION's backend or Core `terminal.send'."
+(defun herdrel-chat--session-send-async
+    (session text on-success on-error on-timeout)
+  "Send TEXT for SESSION and invoke one of the async callbacks.
+ON-SUCCESS receives the RPC result, ON-ERROR the error object and
+ON-TIMEOUT takes no arguments."
   (let* ((spec (herdrel-chat--session-spec session))
          (send (plist-get spec :send)))
     (if (functionp send)
-        (funcall send (herdrel-chat--session-ctx session) text)
-      (herdrel-send-text (herdrel-chat--session-address session) text))))
+        (funcall send (herdrel-chat--session-ctx session) text
+                 on-success on-error on-timeout)
+      (herdrel-ensure-connected)
+      (herdrel-rpc-async-request
+       herdrel--conn 'terminal.send
+       (list :terminal (herdrel-chat--session-address session)
+             :text text)
+       :success-fn on-success
+       :error-fn on-error
+       :timeout-fn on-timeout
+       :timeout herdrel-chat-send-timeout))))
 
 (defun herdrel-chat--input-text ()
   "Return the editable input text of the current chat buffer."
@@ -886,6 +917,142 @@ session generation while it was in flight."
     (if start
         (buffer-substring-no-properties start (point-max))
       "")))
+
+(defun herdrel-chat--count-user-items (session)
+  "Return the number of user transcript items in SESSION."
+  (cl-count 'user (herdrel-chat--session-items session)
+            :key (lambda (item) (plist-get item :kind))))
+
+(defun herdrel-chat--new-user-message-p (session sending)
+  "Return non-nil when SENDING's text appears in new SESSION user items."
+  (let* ((users (cl-remove-if-not
+                 (lambda (item) (eq (plist-get item :kind) 'user))
+                 (herdrel-chat--session-items session)))
+         (new (nthcdr (or (plist-get sending :user-count) 0) users))
+         (wanted (string-trim (or (plist-get sending :text) ""))))
+    (cl-some (lambda (item)
+               (equal (string-trim (or (plist-get item :text) ""))
+                      wanted))
+             new)))
+
+(defun herdrel-chat--restore-send-input (session text)
+  "Restore TEXT into SESSION's source buffer input when it is empty.
+Return non-nil when the text was restored; otherwise save it to the
+kill ring and return nil."
+  (let* ((sending (herdrel-chat--session-sending session))
+         (buffer (or (and sending (plist-get sending :buffer))
+                     (cl-find-if #'buffer-live-p
+                                 (herdrel-chat--session-views session)))))
+    (if (and (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (and (derived-mode-p 'herdrel-chat-mode)
+                    (markerp herdrel-chat--input-start)
+                    (string-empty-p
+                     (string-trim (herdrel-chat--input-text))))))
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t)
+                (buffer-undo-list t))
+            (goto-char (marker-position herdrel-chat--input-start))
+            (insert text)
+            (set-buffer-modified-p t)
+            (goto-char (point-max)))
+          t)
+      (kill-new text)
+      nil)))
+
+(defun herdrel-chat--send-current-p (session send-id)
+  "Return non-nil when SESSION's current send id is SEND-ID."
+  (and (herdrel-chat--session-live-p session)
+       (let ((sending (herdrel-chat--session-sending session)))
+         (and sending (eql send-id (plist-get sending :id))))))
+
+(defun herdrel-chat--send-error-message (error)
+  "Return a display string for send ERROR."
+  (cond
+   ((stringp error) error)
+   ((and (listp error) (plist-get error :message))
+    (let ((message (plist-get error :message)))
+      (if (stringp message) message (format "%s" message))))
+   (t (format "%s" error))))
+
+(defun herdrel-chat--send-ambiguous-error-p (error)
+  "Return non-nil when send ERROR leaves delivery outcome unknown."
+  (or (null error)
+      (and (listp error)
+           (or (eql (plist-get error :code) -1)
+               (let ((message (format "%s" (plist-get error :message))))
+                 (string-match-p "Timed out\\|Connection lost\\|timed out"
+                                 message))))))
+
+(defun herdrel-chat--handle-send-success (session send-id _result)
+  "Finish chat SESSION send SEND-ID successfully."
+  (when (herdrel-chat--send-current-p session send-id)
+    (setf (herdrel-chat--session-sending session) nil
+          (herdrel-chat--session-last-error session) nil)
+    (herdrel-chat--session-notify session)
+    (herdrel-chat--session-refresh session 0.15)
+    (message "Sent to %s" (herdrel-chat--session-address session))))
+
+(defun herdrel-chat--handle-send-timeout (session send-id)
+  "Mark chat SESSION send SEND-ID as awaiting transcript verification."
+  (when (herdrel-chat--send-current-p session send-id)
+    (let ((sending (herdrel-chat--session-sending session)))
+      (setf (herdrel-chat--session-sending session)
+            (plist-put sending :state 'verifying)))
+    (herdrel-chat--session-notify session)
+    (message "herdrel: send timed out; checking transcript")
+    (herdrel-chat--session-force-refresh session)))
+
+(defun herdrel-chat--handle-send-error (session send-id error)
+  "Handle send ERROR for chat SESSION send SEND-ID."
+  (when (herdrel-chat--send-current-p session send-id)
+    (let ((sending (herdrel-chat--session-sending session))
+          (message (herdrel-chat--send-error-message error)))
+      (if (herdrel-chat--send-ambiguous-error-p error)
+          (progn
+            (setf (herdrel-chat--session-sending session)
+                  (plist-put sending :state 'verifying))
+            (herdrel-chat--session-notify session)
+            (message "herdrel: send outcome unknown (%s); checking transcript"
+                     message)
+            (herdrel-chat--session-force-refresh session))
+        (let ((restored (herdrel-chat--restore-send-input
+                         session (plist-get sending :text))))
+          (setf (herdrel-chat--session-sending session) nil
+                (herdrel-chat--session-last-error session)
+                (format "Send failed: %s" message))
+          (herdrel-chat--session-notify session)
+          (message "herdrel: send failed: %s%s"
+                   message
+                   (if restored
+                       " (input restored)"
+                     " (text saved to kill ring)")))))))
+
+(defun herdrel-chat--reconcile-sending (session)
+  "Resolve an ambiguous SESSION send after a fresh snapshot."
+  (let ((sending (herdrel-chat--session-sending session)))
+    (when (and sending
+               (eq (plist-get sending :state) 'verifying)
+               (herdrel-chat--session-fresh-p session))
+      (if (herdrel-chat--new-user-message-p session sending)
+          (progn
+            (setf (herdrel-chat--session-sending session) nil
+                  (herdrel-chat--session-last-error session) nil)
+            (herdrel-chat--session-notify session)
+            (message "Sent to %s (confirmed)"
+                     (herdrel-chat--session-address session)))
+        (let ((text (plist-get sending :text))
+              (restored (herdrel-chat--restore-send-input
+                         session (plist-get sending :text))))
+          (setf (herdrel-chat--session-sending session) nil
+                (herdrel-chat--session-last-error session)
+                "Send failed: timed out; input restored")
+          (herdrel-chat--session-notify session)
+          (message "herdrel: send not found in transcript; %s"
+                   (if restored
+                       "input restored"
+                     (format "text saved to kill ring: %s"
+                             (if (stringp text) text "")))))))))
 
 (defvar herdrel-chat-mode-map
   (let ((map (make-sparse-keymap)))
@@ -932,8 +1099,10 @@ accepted for `revert-buffer' remapping."
 ;;;###autoload
 (defun herdrel-chat-send ()
   "Send the editable input at the end of the current chat buffer.
-Clear the input only after the backend accepts the text; on failure,
-keep the text so it can be retried."
+The input is removed immediately to prevent duplicate retries.  A
+definite backend rejection restores it; a timeout or lost connection
+waits for a fresh transcript snapshot to confirm whether the text was
+delivered."
   (interactive)
   (unless (derived-mode-p 'herdrel-chat-mode)
     (user-error "Not in a Herdrel chat buffer"))
@@ -945,17 +1114,47 @@ keep the text so it can be retried."
       (user-error "Chat input area is not initialized"))
     (when (string-empty-p text)
       (user-error "Nothing to send"))
-    (condition-case err
-        (herdrel-chat--session-send herdrel-chat--session text)
-      (error
-       (user-error "Send failed: %s" (error-message-string err))))
-    (let ((inhibit-read-only t)
-          (buffer-undo-list t))
-      (delete-region start (point-max))
-      (goto-char start)
-      (set-buffer-modified-p nil))
-    (herdrel-chat--session-refresh herdrel-chat--session 0.15)
-    (message "Sent to %s" herdrel-chat--address)))
+    (when (herdrel-chat--session-sending herdrel-chat--session)
+      (user-error "A previous message is still being sent"))
+    (let ((send-id (cl-incf herdrel-chat--send-counter)))
+      (setf (herdrel-chat--session-sending herdrel-chat--session)
+            (list :id send-id
+                  :text text
+                  :state 'pending
+                  :buffer (current-buffer)
+                  :user-count
+                  (herdrel-chat--count-user-items herdrel-chat--session)))
+      (let ((inhibit-read-only t)
+            (buffer-undo-list t))
+        (delete-region start (point-max))
+        (goto-char start)
+        (set-buffer-modified-p nil))
+      (herdrel-chat--session-notify herdrel-chat--session)
+      (condition-case err
+          (herdrel-chat--session-send-async
+           herdrel-chat--session text
+           (lambda (result)
+             (herdrel-chat--handle-send-success
+              herdrel-chat--session send-id result))
+           (lambda (error)
+             (herdrel-chat--handle-send-error
+              herdrel-chat--session send-id error))
+           (lambda ()
+             (herdrel-chat--handle-send-timeout
+              herdrel-chat--session send-id)))
+        (error
+         (let ((restored (herdrel-chat--restore-send-input
+                          herdrel-chat--session text))
+               (message (error-message-string err)))
+           (setf (herdrel-chat--session-sending herdrel-chat--session) nil
+                 (herdrel-chat--session-last-error herdrel-chat--session)
+                 (format "Send failed: %s" message))
+           (herdrel-chat--session-notify herdrel-chat--session)
+           (user-error "Send failed: %s%s"
+                       message
+                       (if restored
+                           " (input restored)"
+                         " (text saved to kill ring)"))))))))
 
 ;;;###autoload
 (defun herdrel-chat-clear-input ()

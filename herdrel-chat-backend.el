@@ -19,7 +19,8 @@
 (defvar herdrel-chat-backends nil
   "Alist of (NAME . SPEC) chat backends.
 SPEC is a plist with :match, :fetch, optional :live,
-:on-core-event, :send and :capabilities functions/values.")
+:on-core-event, :send and :capabilities functions/values.  :send,
+when present, receives (CTX TEXT ON-SUCCESS ON-ERROR ON-TIMEOUT).")
 
 (defun herdrel-chat-backend-register (name spec)
   "Register chat backend NAME with SPEC.
