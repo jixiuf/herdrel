@@ -128,15 +128,23 @@
          (when (and herdrel-chat-show-tool-output
                     (stringp output)
                     (not (string-blank-p output)))
-           (insert "#+begin_example\n")
-           (dolist (line (split-string
-                          (string-trim-right
-                           (replace-regexp-in-string "\r" "" output)
-                           "\n+")
-                          "\n"))
-             (insert (herdrel-org-escape-block-line line) "\n"))
-           (insert "#+end_example\n"))
-         (insert "\n")))
+           (let* ((text (string-trim-right
+                         (replace-regexp-in-string "\r" "" output)
+                         "\n+"))
+                  (lines (split-string text "\n"))
+                  (total (length lines))
+                  (limit (and (integerp herdrel-chat-tool-output-lines)
+                              (> herdrel-chat-tool-output-lines 0)
+                              herdrel-chat-tool-output-lines)))
+             (when (and limit (> total limit))
+               (setq lines (append (cl-subseq lines 0 limit)
+                                   (list (format "... [%d more lines]"
+                                                 (- total limit))))))
+             (insert "#+begin_example\n")
+             (dolist (line lines)
+               (insert (herdrel-org-escape-block-line line) "\n"))
+             (insert "#+end_example\n"))
+           (insert "\n"))))
       ('blocked
        (let* ((title (or (plist-get item :title) "blocked"))
               (place (plist-get item :place))
