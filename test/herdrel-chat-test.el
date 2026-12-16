@@ -7,6 +7,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'herdrel)
+(require 'json)
 
 (defconst herdrel-chat-test--dir
   (file-name-directory (or load-file-name buffer-file-name default-directory))
@@ -87,6 +88,17 @@
                                   :id)
                        "old")))
       (should-not (herdrel-fx-select-session nil 42 "/nope")))))
+
+(ert-deftest herdrel-fx-tool-summary-keeps-long-commands ()
+  "Long shell commands are shown in full in tool summaries."
+  (let* ((command (concat
+                   "cd /Users/jixiuf/repos/fx && sed -n '900,1010p' "
+                   "src/core/session/session_adapter.zig; grep -rn "
+                   "\"fn listLive\\|lock.*pid\\|pid.*lock\\|Lock\" "
+                   "src/core/session --include='*.zig' | head -120"))
+         (args (json-encode (list (cons 'command command)))))
+    (should (> (length command) 160))
+    (should (equal (herdrel-fx-tool-summary args "shell") command))))
 
 (ert-deftest herdrel-fx-items-from-history ()
   "Build fx chat items from finished turns and their tools."
