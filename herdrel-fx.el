@@ -184,6 +184,28 @@ with a brace after a login shell greeting."
                         (string-trim-right value "\n"))))
                '("command" "cmd")))))
 
+(defun herdrel-fx-tool-command-language (command)
+  "Return the Org Babel language for shell COMMAND, defaulting to \"sh\"."
+  (let* ((line (car (split-string (or command "") "\n")))
+         (words (split-string (string-trim line) "[ \t]+"))
+         (word (cl-find-if
+                (lambda (token)
+                  (not (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" token)))
+                words))
+         (prog (and word (downcase (file-name-nondirectory word)))))
+    (cond
+     ((null prog) "sh")
+     ((string-match-p "\\`python\\(?:[0-9.]+\\)?\\'" prog) "python")
+     ((member prog '("node" "nodejs" "deno" "bun")) "js")
+     ((string-match-p "\\`ruby[0-9.]*\\'" prog) "ruby")
+     ((string-match-p "\\`perl[0-9.]*\\'" prog) "perl")
+     ((string-match-p "\\`php[0-9.]*\\'" prog) "php")
+     ((string-match-p "\\`lua[0-9.]*\\'" prog) "lua")
+     ((equal prog "rscript") "R")
+     ((equal prog "fish") "fish")
+     ((member prog '("sh" "bash" "zsh" "dash" "ksh")) "sh")
+     (t "sh"))))
+
 (defun herdrel-fx-tool-summary (arguments name)
   "Return the one-line summary for tool call ARGUMENTS and NAME.
 Parse ARGUMENTS as a JSON object and prefer command, path, query,
@@ -410,14 +432,16 @@ CALL has :name and :arguments-json."
   (let ((name (and (listp call) (plist-get call :name)))
         (arguments (and (listp call) (plist-get call :arguments-json))))
     (when (and (stringp name) (not (string-empty-p name)))
-      (list :id id
-            :kind 'tool
-            :name name
-            :summary (herdrel-fx-tool-summary arguments name)
-            :command (herdrel-fx-tool-command arguments)
-            :input arguments
-            :output (plist-get call :output)
-            :state 'done))))
+      (let ((command (herdrel-fx-tool-command arguments)))
+        (list :id id
+              :kind 'tool
+              :name name
+              :summary (herdrel-fx-tool-summary arguments name)
+              :command command
+              :command-language (herdrel-fx-tool-command-language command)
+              :input arguments
+              :output (plist-get call :output)
+              :state 'done)))))
 
 (defun herdrel-fx--turn-items (entry index)
   "Return chat items for fx history ENTRY at zero-based INDEX."
@@ -562,16 +586,19 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
           (when (and call (not (string-empty-p call))
                      (not (gethash call tools))
                      name (not (string-empty-p name)))
-            (let ((cell (herdrel-fx--append-item
-                         state
-                         (list :id (concat "fx-live-tool-" call)
-                               :kind 'tool
-                               :call-id call
-                               :name name
-                               :summary (herdrel-fx-tool-summary arguments name)
-                               :command (herdrel-fx-tool-command arguments)
-                               :input arguments
-                               :state 'running))))
+            (let* ((command (herdrel-fx-tool-command arguments))
+                   (cell (herdrel-fx--append-item
+                          state
+                          (list :id (concat "fx-live-tool-" call)
+                                :kind 'tool
+                                :call-id call
+                                :name name
+                                :summary (herdrel-fx-tool-summary arguments name)
+                                :command command
+                                :command-language
+                                (herdrel-fx-tool-command-language command)
+                                :input arguments
+                                :state 'running))))
               (puthash call cell tools)))
           streaming-cell))
        ((equal type "tool_result")
