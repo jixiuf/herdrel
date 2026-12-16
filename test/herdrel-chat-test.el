@@ -599,5 +599,112 @@
         (remhash "t9" herdrel-chat--session-table)
         (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
+(ert-deftest herdrel-chat-seen-sync-timing ()
+  "Mark a chat terminal seen only when fresh content is visibly shown."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-seen*"))
+         (address "t-seen")
+         (state (herdrel-state-create))
+         (record (list :address address :state "live" :turn 3
+                       :status (list :state "done")
+                       :labels (list :herdr.seen "2")))
+         (visible t)
+         (labels-calls nil)
+         (session (herdrel-chat-test--make-session
+                   address :session-id "s1" :state "idle"
+                   :items (list (list :id "a1" :kind 'agent :text "done"))))
+         (herdrel--state state)
+         (herdrel--conn 'fake)
+         (old-hooks herdrel-seen-visible-functions))
+    (puthash address record (herdrel-state-terminals state))
+    (unwind-protect
+        (progn
+          (setf (herdrel-chat--session-loaded session) t
+                (herdrel-chat--session-stale session) nil)
+          (with-current-buffer buffer
+            (herdrel-chat-mode)
+            (setq-local herdrel-chat--address address)
+            (setq-local herdrel-chat--session session)
+            (herdrel-chat--view-init buffer)
+            (herdrel-chat--view-register buffer session)
+            (herdrel-chat--view-update buffer session)
+            (should (string-match-p "core: done#3" header-line-format))
+            (let ((pos (string-match "core: done#3" header-line-format)))
+              (should (eq (get-text-property pos 'face header-line-format)
+                          'herdrel-status-done))))
+          (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t))
+                    ((symbol-function 'herdrel--buffer-visible-in-focused-frame-p)
+                     (lambda (_buf) visible))
+                    ((symbol-function 'herdrel-rpc-async-request)
+                     (lambda (_conn method params &rest _args)
+                       (should (eq method 'terminal.label))
+                       (push (plist-get params :labels) labels-calls))))
+            ;; Hidden chat does not mark seen.
+            (setq visible nil)
+            (herdrel-chat--maybe-mark-seen-for-session session)
+            (should-not labels-calls)
+            ;; Stale content does not mark seen.
+            (setq visible t)
+            (setf (herdrel-chat--session-stale session) t)
+            (herdrel-chat--maybe-mark-seen-for-session session)
+            (should-not labels-calls)
+            ;; Fresh visible settled content marks seen.
+            (setf (herdrel-chat--session-stale session) nil)
+            (herdrel-chat--maybe-mark-seen-for-session session)
+            (should (equal (car labels-calls) '(:herdr.seen "3")))
+            ;; The same turn is written at most once.
+            (herdrel-chat--maybe-mark-seen-for-session session)
+            (should (= (length labels-calls) 1))
+            ;; The labels event updates the header Core status.
+            (let ((updated (copy-sequence record)))
+              (setq updated (plist-put updated :labels (list :herdr.seen "3")))
+              (puthash address updated (herdrel-state-terminals state))
+              (herdrel-chat--session-notify session)
+              (with-current-buffer buffer
+                (should (string-match-p "core: idle" header-line-format))))
+            ;; Working status does not mark the active turn seen.
+            (let ((working (copy-sequence record)))
+              (setq working (plist-put working :turn 4))
+              (setq working (plist-put working :status (list :state "working")))
+              (setq working (plist-put working :labels (list :herdr.seen "3")))
+              (puthash address working (herdrel-state-terminals state))
+              (herdrel-chat--maybe-mark-seen-for-session session)
+              (should (= (length labels-calls) 1)))
+            ;; A status event makes rendered content stale until fetch succeeds.
+            (let ((done (copy-sequence record))
+                  (herdrel-chat-refresh-debounce 10))
+              (setq done (plist-put done :turn 4))
+              (setq done (plist-put done :status (list :state "done")))
+              (setq done (plist-put done :labels (list :herdr.seen "3")))
+              (puthash address done (herdrel-state-terminals state))
+              (herdrel-chat--on-core-state
+               state 'event
+               (list :type "status" :terminal address :_record done))
+              (should (herdrel-chat--session-stale session))
+              (should-not (herdrel-chat--session-fresh-p session))
+              (herdrel-chat--maybe-mark-seen-for-session session)
+              (should (= (length labels-calls) 1))
+              (herdrel-chat--session-cancel-all-timers session))
+            ;; A failed fetch keeps the session stale and does not mark seen.
+            (setf (herdrel-chat--session-generation session) 7
+                  (herdrel-chat--session-in-flight session) t
+                  (herdrel-chat--session-stale session) nil)
+            (herdrel-chat--handle-fetch session 7 (list :error "boom"))
+            (should (herdrel-chat--session-stale session))
+            (herdrel-chat--maybe-mark-seen-for-session session)
+            (should (= (length labels-calls) 1))
+            ;; Focus/window hook marks fresh visible chat views through
+            ;; the registered visible-seen source.
+            (setf (herdrel-chat--session-last-error session) nil
+                  (herdrel-chat--session-stale session) nil)
+            (add-hook 'herdrel-seen-visible-functions
+                      #'herdrel-chat--check-visible-seen)
+            (herdrel--check-visible-seen)
+            (should (= (length labels-calls) 2))
+            (should (equal (car labels-calls) '(:herdr.seen "4")))))
+      (setq herdrel-seen-visible-functions old-hooks)
+      (herdrel-chat--session-cancel-all-timers session)
+      (remhash address herdrel-chat--session-table)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (provide 'herdrel-chat-test)
 ;;; herdrel-chat-test.el ends here

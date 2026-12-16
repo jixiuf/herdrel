@@ -78,7 +78,7 @@ Smaller values read faster from large sessions."
   session-id state model history-len finished-items
   live-turn live-items finished-turn items
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
-  poll-timer debounce-timer views last-error)
+  poll-timer debounce-timer views last-error (loaded nil) (stale t))
 
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
@@ -221,6 +221,30 @@ Items that already match the rendered prefix are left untouched."
             (setq-local herdrel-chat--item-markers markers)
             (set-buffer-modified-p modified)))))))
 
+(defun herdrel-chat--core-record (session)
+  "Return the cached Core terminal record for SESSION, or nil."
+  (let ((state (and (boundp 'herdrel--state) herdrel--state))
+        (address (herdrel-chat--session-address session)))
+    (when (and (herdrel-state-p state) (stringp address))
+      (herdrel-state-terminal state address))))
+
+(defun herdrel-chat--core-status-part (session)
+  "Return a propertized Core status part for SESSION, or nil."
+  (when-let* ((record (herdrel-chat--core-record session))
+              (word (herdrel-terminal-field record 'status)))
+    (when (and (stringp word) (not (string-empty-p word)))
+      (let* ((turn (or (plist-get record :turn) 0))
+             (text (if (equal word "done")
+                       (format "core: done#%d" turn)
+                     (format "core: %s" word)))
+             (face (cond
+                    ((member word '("blocked" "error"))
+                     'herdrel-status-blocked)
+                    ((equal word "working") 'herdrel-status-working)
+                    ((equal word "done") 'herdrel-status-done)
+                    (t 'herdrel-status-idle))))
+        (propertize text 'face face)))))
+
 (defun herdrel-chat--status-line (session)
   "Return the status line text for chat SESSION."
   (let* ((address (herdrel-chat--session-address session))
@@ -238,6 +262,7 @@ Items that already match the rendered prefix are left untouched."
                             (and (stringp model)
                                  (not (string-empty-p model))
                                  model)
+                            (herdrel-chat--core-status-part session)
                             (and (null id)
                                  (null state)
                                  (not error)
@@ -332,6 +357,43 @@ Items that already match the rendered prefix are left untouched."
   (dolist (buffer (herdrel-chat--session-views session))
     (when (buffer-live-p buffer)
       (herdrel-chat--view-update buffer session))))
+
+(defun herdrel-chat--session-fresh-p (session)
+  "Return non-nil when SESSION's rendered snapshot is current."
+  (and (herdrel-chat--session-loaded session)
+       (not (herdrel-chat--session-stale session))
+       (not (herdrel-chat--session-in-flight session))
+       (not (herdrel-chat--session-pending-refresh session))
+       (not (timerp (herdrel-chat--session-debounce-timer session)))))
+
+(defun herdrel-chat--core-settled-p (session)
+  "Return non-nil when Core's status for SESSION is not actively working."
+  (when-let* ((record (herdrel-chat--core-record session))
+              (turn (plist-get record :turn)))
+    (let ((raw (herdrel-terminal-field record 'raw-status)))
+      (and (integerp turn) (> turn 0)
+           (not (member raw '("working" "blocked" "error")))))))
+
+(defun herdrel-chat--maybe-mark-seen-for-buffer (buffer session)
+  "Mark SESSION's terminal seen when chat BUFFER visibly shows fresh output."
+  (when (and (buffer-live-p buffer)
+             (herdrel-chat--session-fresh-p session)
+             (herdrel-chat--core-settled-p session)
+             (herdrel--buffer-visible-in-focused-frame-p buffer))
+    (herdrel-maybe-mark-seen (herdrel-chat--session-address session)
+                             nil buffer)))
+
+(defun herdrel-chat--maybe-mark-seen-for-session (session)
+  "Mark SESSION seen through any visible, fresh chat view."
+  (dolist (buffer (herdrel-chat--session-views session))
+    (herdrel-chat--maybe-mark-seen-for-buffer buffer session)))
+
+(defun herdrel-chat--check-visible-seen ()
+  "Mark visible fresh chat views seen after focus or window changes."
+  (maphash (lambda (_address session)
+             (when (herdrel-chat--session-live-p session)
+               (herdrel-chat--maybe-mark-seen-for-session session)))
+           herdrel-chat--session-table))
 
 (defun herdrel-chat--cancel-timer-field (session slot)
   "Cancel SESSION's timer stored in SLOT name and clear the field."
@@ -451,7 +513,8 @@ again when the current request finishes."
       (if error
           (progn
             (setf (herdrel-chat--session-last-error session)
-                  (if (stringp error) error (format "%s" error)))
+                  (if (stringp error) error (format "%s" error))
+                  (herdrel-chat--session-stale session) t)
             (herdrel-chat--session-stop-live session)
             (herdrel-chat--session-notify session)
             (when (herdrel-chat--session-pending-refresh session)
@@ -459,7 +522,12 @@ again when the current request finishes."
               (herdrel-chat--session-refresh session 0.02)))
         (setf (herdrel-chat--session-last-error session) nil)
         (herdrel-chat--session-apply-result session result)
+        (let ((pending (herdrel-chat--session-pending-refresh session)))
+          (setf (herdrel-chat--session-loaded session) t
+                (herdrel-chat--session-stale session) pending))
         (herdrel-chat--session-notify session)
+        (unless (herdrel-chat--session-pending-refresh session)
+          (herdrel-chat--maybe-mark-seen-for-session session))
         (herdrel-chat--session-after-fetch session)))))
 
 (defun herdrel-chat--session-after-fetch (session)
@@ -552,6 +620,7 @@ UNCHANGED non-nil means the last poll produced no new items."
         (cond
          ((and finished (integerp turn) (> turn history-len))
           (setf (herdrel-chat--session-finished-turn session) turn
+                (herdrel-chat--session-stale session) t
                 (herdrel-chat--session-items session)
                 (herdrel-chat--session-combine-items session))
           (herdrel-chat--session-notify session)
@@ -572,10 +641,12 @@ UNCHANGED non-nil means the last poll produced no new items."
        (herdrel-chat--session-next-live-delay session t)))))
 
 (defun herdrel-chat--install-hooks ()
-  "Install the Core state hook used by chat sessions."
+  "Install the Core state and visible-seen hooks used by chat sessions."
   (unless herdrel-chat--hook-installed
     (setq herdrel-chat--hook-installed t)
-    (add-hook 'herdrel-state-change-hook #'herdrel-chat--on-core-state)))
+    (add-hook 'herdrel-state-change-hook #'herdrel-chat--on-core-state)
+    (add-hook 'herdrel-seen-visible-functions
+              #'herdrel-chat--check-visible-seen)))
 
 (defun herdrel-chat--on-core-state (state reason detail)
   "React to Core state REASON with DETAIL for chat sessions."
@@ -586,11 +657,14 @@ UNCHANGED non-nil means the last poll produced no new items."
        (maphash
         (lambda (_address session)
           (when (herdrel-chat--session-live-p session)
+            (setf (herdrel-chat--session-stale session) t)
+            (herdrel-chat--session-notify session)
             (herdrel-chat--session-refresh session 0.02)))
         herdrel-chat--session-table))
       ('disconnected
        (maphash
         (lambda (_address session)
+          (setf (herdrel-chat--session-stale session) t)
           (herdrel-chat--session-stop-live session))
         herdrel-chat--session-table))
       ('event
@@ -608,6 +682,7 @@ UNCHANGED non-nil means the last poll produced no new items."
                    (herdrel-address-machine address)
                    (herdrel-chat--session-pid session)
                    (herdrel-chat--terminal-pid record)))
+           (herdrel-chat--session-notify session)
            (let* ((spec (herdrel-chat--session-spec session))
                   (handler (plist-get spec :on-core-event))
                   (event (list :type type :detail detail :record record))
@@ -626,6 +701,7 @@ UNCHANGED non-nil means the last poll produced no new items."
              (when (plist-get actions :reset-ref)
                (setf (herdrel-chat--session-ref session) nil))
              (when (plist-get actions :refresh)
+               (setf (herdrel-chat--session-stale session) t)
                (herdrel-chat--session-refresh
                 session herdrel-chat-refresh-debounce)))))))))
 
