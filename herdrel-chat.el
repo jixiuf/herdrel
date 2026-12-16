@@ -80,6 +80,21 @@ Smaller values read faster from large sessions."
   :type 'integer
   :group 'herdrel)
 
+(defcustom herdrel-chat-wait-retry-interval 1.5
+  "Initial seconds before retrying when no live backend session exists."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-wait-retry-max-interval 15.0
+  "Maximum seconds between retries while waiting for a live session."
+  :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-chat-wait-retry-max-attempts 8
+  "Maximum retries while waiting for a live session to appear."
+  :type 'integer
+  :group 'herdrel)
+
 (defcustom herdrel-chat-completion-verify-delay 0.5
   "Seconds before one verification refresh after a completion event."
   :type 'number
@@ -107,7 +122,7 @@ pasting, so this should stay well above that limit."
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
   poll-timer debounce-timer views last-error (loaded nil) (stale t)
   (catchup-attempts 0) verify-needed verify-pending (sending nil)
-  blocked-selection)
+  (waiting-attempts 0) waiting blocked-selection)
 
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
@@ -646,9 +661,15 @@ Each option is a plist (:number N :label TEXT :freeform BOOL)."
     (herdrel-chat--maybe-mark-seen-for-buffer buffer session)))
 
 (defun herdrel-chat--check-visible-seen ()
-  "Mark visible fresh chat views seen after focus or window changes."
+  "Mark visible fresh chat views seen after focus or window changes.
+Also resume bounded waiting retries when a waiting chat becomes visible."
   (maphash (lambda (_address session)
              (when (herdrel-chat--session-live-p session)
+               (when (and (herdrel-chat--session-waiting session)
+                          (herdrel-chat--session-visible-p session)
+                          (not (timerp (herdrel-chat--session-debounce-timer
+                                        session))))
+                 (herdrel-chat--session-schedule-wait-retry session))
                (herdrel-chat--maybe-mark-seen-for-session session)))
            herdrel-chat--session-table))
 
@@ -705,6 +726,7 @@ again when the current request finishes."
   "Refresh SESSION immediately, ignoring any pending debounce."
   (herdrel-chat--cancel-timer-field session 'debounce)
   (when (herdrel-chat--session-live-p session)
+    (setf (herdrel-chat--session-waiting-attempts session) 0)
     (if (herdrel-chat--session-in-flight session)
         (setf (herdrel-chat--session-pending-refresh session) t)
       (herdrel-chat--session-start-fetch session))))
@@ -807,18 +829,25 @@ LIVE-P non-nil means the failing callback was a live poll."
              (eql generation (herdrel-chat--session-generation session))
              (herdrel-chat--session-in-flight session))
     (setf (herdrel-chat--session-in-flight session) nil)
-    (let ((error (plist-get result :error)))
+    (let ((error (plist-get result :error))
+          (waiting (plist-get result :waiting)))
       (if error
           (progn
             (setf (herdrel-chat--session-last-error session)
                   (if (stringp error) error (format "%s" error))
-                  (herdrel-chat--session-stale session) t)
+                  (herdrel-chat--session-stale session) t
+                  (herdrel-chat--session-waiting session) (and waiting t))
             (herdrel-chat--session-stop-live session)
+            (if waiting
+                (herdrel-chat--session-schedule-wait-retry session)
+              (setf (herdrel-chat--session-waiting-attempts session) 0))
             (herdrel-chat--session-notify session)
             (when (herdrel-chat--session-pending-refresh session)
               (setf (herdrel-chat--session-pending-refresh session) nil)
               (herdrel-chat--session-refresh session 0.02)))
-        (setf (herdrel-chat--session-last-error session) nil)
+        (setf (herdrel-chat--session-last-error session) nil
+              (herdrel-chat--session-waiting-attempts session) 0
+              (herdrel-chat--session-waiting session) nil)
         (herdrel-chat--session-apply-result session result)
         (let* ((pending (herdrel-chat--session-pending-refresh session))
                (catchup (herdrel-chat--session-finished-turn session))
@@ -842,6 +871,18 @@ LIVE-P non-nil means the failing callback was a live poll."
           (unless (or pending catchup verify)
             (herdrel-chat--maybe-mark-seen-for-session session)))
         (herdrel-chat--session-after-fetch session)))))
+
+(defun herdrel-chat--session-schedule-wait-retry (session)
+  "Schedule a bounded retry while SESSION waits for a live backend session."
+  (when (herdrel-chat--session-visible-p session)
+    (let ((attempts (or (herdrel-chat--session-waiting-attempts session) 0)))
+      (when (< attempts herdrel-chat-wait-retry-max-attempts)
+        (let ((delay (min herdrel-chat-wait-retry-max-interval
+                          (* herdrel-chat-wait-retry-interval
+                             (expt 2 attempts)))))
+          (setf (herdrel-chat--session-waiting-attempts session)
+                (1+ attempts))
+          (herdrel-chat--session-refresh session delay))))))
 
 (defun herdrel-chat--session-schedule-catchup (session)
   "Schedule a bounded retry for a finished turn missing from detail."
