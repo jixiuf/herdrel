@@ -268,6 +268,38 @@ Items that already match the rendered prefix are left untouched."
     (when (and (herdrel-state-p state) (stringp address))
       (herdrel-state-terminal state address))))
 
+(defun herdrel-chat--core-raw-status (session)
+  "Return Core's raw status string for SESSION, or nil."
+  (when-let* ((record (herdrel-chat--core-record session)))
+    (herdrel-terminal-field record 'raw-status)))
+
+(defun herdrel-chat--core-blocked-p (session)
+  "Return non-nil when Core reports SESSION's terminal as blocked."
+  (equal (herdrel-chat--core-raw-status session) "blocked"))
+
+(defun herdrel-chat--blocked-notice (session)
+  "Return a notice item describing SESSION's blocked prompt, or nil."
+  (when (herdrel-chat--core-blocked-p session)
+    (let* ((record (herdrel-chat--core-record session))
+           (status (and record (plist-get record :status)))
+           (kind (and (listp status) (plist-get status :kind)))
+           (msg (and (listp status)
+                     (or (plist-get status :msg)
+                         (plist-get status :title))))
+           (detail (delq nil
+                         (list (and (stringp kind)
+                                    (not (string-empty-p kind))
+                                    kind)
+                               (and (stringp msg)
+                                    (not (string-empty-p msg))
+                                    (herdrel-chat--single-line msg))))))
+      (list :id "herdrel-chat-blocked"
+            :kind 'notice
+            :text (format "Agent is blocked%s. Type your answer and press C-c C-c."
+                          (if detail
+                              (concat " (" (mapconcat #'identity detail ": ") ")")
+                            ""))))))
+
 (defun herdrel-chat--core-status-word (session)
   "Return Core's derived status word for SESSION, or nil."
   (when-let* ((record (herdrel-chat--core-record session))
@@ -331,11 +363,17 @@ Items that already match the rendered prefix are left untouched."
 
 (defun herdrel-chat--display-items (session)
   "Return transcript ITEMS for SESSION, or a status placeholder."
-  (or (herdrel-chat--session-items session)
+  (let ((items (herdrel-chat--session-items session))
+        (blocked (herdrel-chat--blocked-notice session)))
+    (cond
+     ((and items blocked) (append items (list blocked)))
+     (blocked (list blocked))
+     (items items)
+     (t
       (list (list :id "herdrel-chat-status"
                   :kind 'notice
                   :text (or (herdrel-chat--session-last-error session)
-                            (herdrel-chat--status-line session))))))
+                            (herdrel-chat--status-line session))))))))
 
 (defun herdrel-chat--view-update (buffer session)
   "Update chat BUFFER from SESSION without touching its input area."
@@ -399,15 +437,38 @@ Items that already match the rendered prefix are left untouched."
     (or (null state)
         (member state '("" "working" "unknown")))))
 
+(defun herdrel-chat--last-user-text (items)
+  "Return the trimmed text of the last user item in ITEMS, or nil."
+  (when-let* ((user (car (last (cl-remove-if-not
+                                (lambda (item)
+                                  (eq (plist-get item :kind) 'user))
+                                items))))
+              (text (plist-get user :text)))
+    (and (stringp text) (string-trim text))))
+
+(defun herdrel-chat--last-item-text (items)
+  "Return the trimmed text of the last item in ITEMS, or nil."
+  (when-let* ((item (car (last items)))
+              (text (or (plist-get item :text)
+                        (plist-get item :summary))))
+    (and (stringp text) (string-trim text))))
+
+(defun herdrel-chat--live-committed-p (finished live)
+  "Return non-nil when LIVE's turn is already present in FINISHED."
+  (if-let* ((live-user (herdrel-chat--last-user-text live)))
+      (equal live-user (herdrel-chat--last-user-text finished))
+    (equal (herdrel-chat--last-item-text live)
+           (herdrel-chat--last-item-text finished))))
+
 (defun herdrel-chat--session-combine-items (session)
   "Combine finished and live items of SESSION into its display items."
   (let* ((finished (or (herdrel-chat--session-finished-items session) nil))
-         (history-len (or (herdrel-chat--session-history-len session) 0))
          (live-turn (herdrel-chat--session-live-turn session))
-         (live (herdrel-chat--session-live-items session)))
-    (if (and live
-             (integerp live-turn)
-             (> live-turn history-len))
+         (live (herdrel-chat--session-live-items session))
+         (show-live (and live
+                         (or (herdrel-chat--session-active-state-p session)
+                             (herdrel-chat--session-finished-turn session)))))
+    (if (and live-turn show-live)
         (append finished live)
       finished)))
 
@@ -546,12 +607,12 @@ again when the current request finishes."
 (defun herdrel-chat--session-apply-result (session result)
   "Apply successful snapshot RESULT to SESSION."
   (let* ((history-len (or (plist-get result :history-len) 0))
+         (finished (or (plist-get result :items) nil))
          (old-live-turn (herdrel-chat--session-live-turn session))
          (old-live-items (herdrel-chat--session-live-items session))
          (finished-turn (herdrel-chat--session-finished-turn session))
-         (keep-live (and old-live-turn old-live-items
-                         (> old-live-turn history-len)))
-         (active nil))
+         (active nil)
+         (keep-live nil))
     (when (plist-member result :ref)
       (setf (herdrel-chat--session-ref session) (plist-get result :ref)))
     (when (plist-member result :session-id)
@@ -565,11 +626,11 @@ again when the current request finishes."
             (plist-get result :model)))
     (setq active (herdrel-chat--session-active-state-p session))
     (setf (herdrel-chat--session-history-len session) history-len
-          (herdrel-chat--session-finished-items session)
-          (or (plist-get result :items) nil))
-    (when (and finished-turn (>= history-len finished-turn))
-      (setq finished-turn nil)
-      (setf (herdrel-chat--session-catchup-attempts session) 0))
+          (herdrel-chat--session-finished-items session) finished)
+    (setq keep-live (and old-live-turn old-live-items
+                         (or active
+                             (not (herdrel-chat--live-committed-p
+                                   finished old-live-items)))))
     (if keep-live
         (progn
           (unless active
@@ -577,12 +638,12 @@ again when the current request finishes."
                   (if finished-turn
                       (max finished-turn old-live-turn)
                     old-live-turn))))
-      (when (and old-live-turn
-                 (or (null old-live-items)
-                     (>= history-len old-live-turn)))
+      (when old-live-turn
         (setf (herdrel-chat--session-live-turn session) nil
               (herdrel-chat--session-live-items session) nil
-              (herdrel-chat--session-live-unchanged session) 0)))
+              (herdrel-chat--session-live-unchanged session) 0))
+      (setq finished-turn nil)
+      (setf (herdrel-chat--session-catchup-attempts session) 0))
     (setf (herdrel-chat--session-finished-turn session) finished-turn
           (herdrel-chat--session-items session)
           (herdrel-chat--session-combine-items session))))
@@ -752,12 +813,11 @@ session generation while it was in flight."
       (let* ((turn (or (plist-get result :turn) 0))
              (live-items (plist-get result :items))
              (finished (plist-get result :finished))
-             (history-len (or (herdrel-chat--session-history-len session) 0))
              (before (herdrel-chat--session-items session)))
         (setf (herdrel-chat--session-live-turn session) turn
               (herdrel-chat--session-live-items session) live-items)
         (cond
-         ((and finished (integerp turn) (> turn history-len))
+         ((and finished (integerp turn) live-items)
           (setf (herdrel-chat--session-finished-turn session) turn
                 (herdrel-chat--session-catchup-attempts session) 0
                 (herdrel-chat--session-stale session) t
@@ -914,14 +974,16 @@ ON-TIMEOUT takes no arguments."
         (funcall send (herdrel-chat--session-ctx session) text
                  on-success on-error on-timeout)
       (herdrel-ensure-connected)
-      (herdrel-rpc-async-request
-       herdrel--conn 'terminal.send
-       (list :terminal (herdrel-chat--session-address session)
-             :text text)
-       :success-fn on-success
-       :error-fn on-error
-       :timeout-fn on-timeout
-       :timeout herdrel-chat-send-timeout))))
+      (let ((params (list :terminal (herdrel-chat--session-address session)
+                          :text text)))
+        (when (herdrel-chat--core-blocked-p session)
+          (setq params (plist-put params :force t)))
+        (herdrel-rpc-async-request
+         herdrel--conn 'terminal.send params
+         :success-fn on-success
+         :error-fn on-error
+         :timeout-fn on-timeout
+         :timeout herdrel-chat-send-timeout)))))
 
 (defun herdrel-chat--input-text ()
   "Return the editable input text of the current chat buffer."
