@@ -24,9 +24,7 @@
 (require 'herdrel-commands)
 (require 'herdrel-rpc)
 (require 'herdrel-org)
-(require 'herdrel-fx)
 (require 'herdrel-chat-backend)
-(require 'herdrel-chat-fx)
 
 (defcustom herdrel-chat-refresh-interval 2.0
   "Seconds between live polls while a chat agent is working.
@@ -1563,6 +1561,7 @@ delivered."
 (defun herdrel-chat-open-terminal (address)
   "Open or reuse the chat buffer for terminal ADDRESS.
 Return the chat buffer."
+  (require 'herdrel-chat-backends)
   (herdrel-ensure-connected)
   (let ((record (car (herdrel-terminals :address address))))
     (unless record
