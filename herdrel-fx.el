@@ -69,6 +69,110 @@ with a brace after a login shell greeting."
   (when (and (stringp path) (not (string-empty-p path)))
     (directory-file-name path)))
 
+(defun herdrel-fx--unescape-json-prefix (text)
+  "Decode the JSON string content prefix TEXT without surrounding quotes."
+  (let ((i 0)
+        (n (length text))
+        (out nil))
+    (while (< i n)
+      (let ((ch (aref text i)))
+        (if (not (eq ch ?\\))
+            (progn
+              (push (char-to-string ch) out)
+              (setq i (1+ i)))
+          (if (>= (1+ i) n)
+              (setq i n)
+            (let ((esc (aref text (1+ i))))
+              (cond
+               ((eq esc ?n) (push "\n" out) (setq i (+ i 2)))
+               ((eq esc ?r) (push "\r" out) (setq i (+ i 2)))
+               ((eq esc ?t) (push "\t" out) (setq i (+ i 2)))
+               ((eq esc ?b) (push "\b" out) (setq i (+ i 2)))
+               ((eq esc ?f) (push "\f" out) (setq i (+ i 2)))
+               ((eq esc ?u)
+                (if (and (<= (+ i 6) n)
+                         (string-match-p "\\`[0-9A-Fa-f]\\{4\\}\\'"
+                                         (substring text (+ i 2) (+ i 6))))
+                    (let ((code (string-to-number
+                                 (substring text (+ i 2) (+ i 6)) 16)))
+                      (when (and (>= code #xD800) (<= code #xDBFF)
+                                 (<= (+ i 12) n)
+                                 (string-prefix-p "\\u" (substring text (+ i 6) (+ i 8))))
+                        (let ((low (string-to-number
+                                    (substring text (+ i 8) (+ i 12)) 16)))
+                          (when (and (>= low #xDC00) (<= low #xDFFF))
+                            (setq code (+ #x10000
+                                          (ash (- code #xD800) 10)
+                                          (- low #xDC00))
+                                  i (+ i 6)))))
+                      (push (string code) out)
+                      (setq i (+ i 6)))
+                  (setq i n)))
+               ((memq esc '(?\" ?\\ ?/))
+                (push (char-to-string esc) out)
+                (setq i (+ i 2)))
+               (t
+                (push (char-to-string esc) out)
+                (setq i (+ i 2)))))))))
+    (apply #'concat (nreverse out))))
+
+(defun herdrel-fx--tool-output-from-object (obj)
+  "Return display text from shell-style tool result object OBJ, or nil."
+  (when (and (listp obj)
+             (or (plist-member obj :output_delta)
+                 (plist-member obj :stdout)
+                 (plist-member obj :stderr)))
+    (let* ((delta (or (herdrel-fx--str obj :output_delta) ""))
+           (stdout (or (herdrel-fx--str obj :stdout) ""))
+           (stderr (or (herdrel-fx--str obj :stderr) ""))
+           (body (if (not (string-empty-p delta))
+                     delta
+                   (concat stdout
+                           (if (and (not (string-empty-p stdout))
+                                    (not (string-empty-p stderr))
+                                    (not (string-suffix-p "\n" stdout)))
+                               "\n"
+                             "")
+                           stderr)))
+           (exit-code (plist-get obj :exit_code))
+           (prefix (if (and (integerp exit-code)
+                            (not (eql exit-code 0)))
+                       (format "exit %d\n" exit-code)
+                     ""))
+           (marker (if (plist-get obj :output_truncated)
+                       "\n... [output truncated]"
+                     "")))
+      (concat prefix body
+              (unless (or (string-empty-p body) (string-suffix-p "\n" body))
+                "\n")
+              marker))))
+
+(defun herdrel-fx--tool-output-text (raw)
+  "Return readable output text from RAW fx tool result output or preview."
+  (when (and (stringp raw) (not (string-empty-p raw)))
+    (let ((obj (condition-case nil
+                   (herdrel-fx--parse-json raw)
+                 (error nil))))
+      (cond
+       ((herdrel-fx--tool-output-from-object obj))
+       ((and (listp obj)
+             (or (plist-member obj :exit_code)
+                 (plist-member obj :state)))
+        (herdrel-fx--tool-output-from-object
+         (list :output_delta "" :exit_code (plist-get obj :exit_code))))
+       ((string-match "\"output_delta\"[ \t\r\n]*:[ \t\r\n]*\"" raw)
+        (let ((decoded (herdrel-fx--unescape-json-prefix
+                        (substring raw (match-end 0)))))
+          (if (string-match-p "\"output_truncated\"[ \t\r\n]*:[ \t\r\n]*true"
+                              raw)
+              (concat decoded
+                      (unless (or (string-empty-p decoded)
+                                  (string-suffix-p "\n" decoded))
+                        "\n")
+                      "... [output truncated]")
+            decoded)))
+       (t raw)))))
+
 (defun herdrel-fx-tool-summary (arguments name)
   "Return the one-line summary for tool call ARGUMENTS and NAME.
 Parse ARGUMENTS as a JSON object and prefer command, path, query,
@@ -238,24 +342,47 @@ ARGV may be a vector or a list."
                 names
                 (if (> more 0) (format " and %d more" more) ""))))))
 
+(defun herdrel-fx--tool-result (result)
+  "Convert a JSON tool result RESULT plist to a result plist, or nil."
+  (when (listp result)
+    (let* ((id (herdrel-fx--str result :tool_call_id))
+           (raw (or (herdrel-fx--str result :output)
+                    (herdrel-fx--str result :preview))))
+      (list :id id
+            :status (herdrel-fx--str result :status)
+            :output (herdrel-fx--tool-output-text raw)))))
+
 (defun herdrel-fx--step (step)
   "Convert a JSON tool STEP plist to a step plist, or nil."
   (when (listp step)
     (let* ((raw-calls (plist-get step :tool_calls))
-           (calls (when (listp raw-calls)
-                    (delq nil
-                          (mapcar
-                           (lambda (call)
-                             (when (listp call)
-                               (let ((name (herdrel-fx--str call :name)))
-                                 (when (and name (not (string-empty-p name)))
-                                   (list :id (herdrel-fx--str call :id)
-                                         :name name
-                                         :arguments-json
-                                         (herdrel-fx--str call :arguments_json))))))
-                           raw-calls)))))
-      (list :assistant (herdrel-fx--str step :assistant)
-            :calls calls))))
+           (raw-results (plist-get step :tool_results))
+           (by-id (make-hash-table :test #'equal)))
+      (when (listp raw-results)
+        (dolist (raw raw-results)
+          (when-let* ((result (herdrel-fx--tool-result raw))
+                      (id (plist-get result :id)))
+            (puthash id result by-id))))
+      (let ((calls
+             (when (listp raw-calls)
+               (delq nil
+                     (mapcar
+                      (lambda (call)
+                        (when (listp call)
+                          (let* ((name (herdrel-fx--str call :name))
+                                 (id (herdrel-fx--str call :id))
+                                 (result (and id (gethash id by-id))))
+                            (when (and name (not (string-empty-p name)))
+                              (list :id id
+                                    :name name
+                                    :arguments-json
+                                    (herdrel-fx--str call :arguments_json)
+                                    :output (plist-get result :output)
+                                    :result-status
+                                    (plist-get result :status))))))
+                      raw-calls)))))
+        (list :assistant (herdrel-fx--str step :assistant)
+              :calls calls)))))
 
 (defun herdrel-fx--steps (entry)
   "Return the tool steps of fx history ENTRY as a list of plists.
@@ -277,6 +404,7 @@ CALL has :name and :arguments-json."
             :name name
             :summary (herdrel-fx-tool-summary arguments name)
             :input arguments
+            :output (plist-get call :output)
             :state 'done))))
 
 (defun herdrel-fx--turn-items (entry index)
@@ -434,9 +562,15 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
               (puthash call cell tools)))
           streaming-cell))
        ((equal type "tool_result")
-        (let ((call (herdrel-fx--str data :call_id)))
+        (let ((call (herdrel-fx--str data :call_id))
+              (raw (or (herdrel-fx--str data :preview)
+                       (herdrel-fx--str data :output))))
           (when (and call (not (string-empty-p call)))
-            (puthash call t settled)))
+            (puthash call t settled)
+            (when-let* ((cell (gethash call tools))
+                        (output (herdrel-fx--tool-output-text raw)))
+              (let ((item (copy-sequence (car cell))))
+                (setcar cell (plist-put item :output output))))))
         streaming-cell)
        (t streaming-cell)))))
 
