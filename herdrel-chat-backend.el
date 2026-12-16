@@ -15,13 +15,22 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'herdrel-core)
+(require 'herdrel-rpc)
+
+(defcustom herdrel-chat-backend-send-timeout 90
+  "Default seconds to wait for Core terminal input delivery."
+  :type 'number
+  :group 'herdrel)
 
 (defvar herdrel-chat-backends nil
   "Alist of (NAME . SPEC) chat backends.
 SPEC is a plist with :match, :fetch, optional :live,
-:on-core-event, :send and :capabilities functions/values.  :send,
-when present, receives (CTX TEXT ON-SUCCESS ON-ERROR ON-TIMEOUT).
-Optional :keys receives (CTX KEYS ON-SUCCESS ON-ERROR ON-TIMEOUT).")
+:on-core-event, :send, :keys, :prompt, :answer and :capabilities
+functions/values.  :send receives (CTX TEXT ON-SUCCESS ON-ERROR
+ON-TIMEOUT); :keys receives (CTX KEYS ON-SUCCESS ON-ERROR ON-TIMEOUT).
+:prompt receives (CTX RECORD) and returns a structured blocked prompt
+plist or nil.  :answer receives (CTX ANSWER ON-SUCCESS ON-ERROR
+ON-TIMEOUT), where ANSWER has :prompt, :selected numbers and :text.")
 
 (defun herdrel-chat-backend-register (name spec)
   "Register chat backend NAME with SPEC.
@@ -67,6 +76,39 @@ CWD may be nil or empty to keep Core's working directory."
     (condition-case nil
         (decode-coding-string (base64-decode-string value) 'utf-8)
       (error nil))))
+
+(defun herdrel-chat-backend-send-text-async
+    (ctx text on-success on-error on-timeout &optional force)
+  "Send TEXT for CTX asynchronously through Core `terminal.send'.
+ON-SUCCESS, ON-ERROR and ON-TIMEOUT receive the async outcomes.
+When FORCE is non-nil, pass `:force t' to Core."
+  (herdrel-ensure-connected)
+  (let ((params (list :terminal (plist-get ctx :address)
+                      :text text)))
+    (when force
+      (setq params (plist-put params :force t)))
+    (herdrel-rpc-async-request
+     herdrel--conn 'terminal.send params
+     :success-fn on-success
+     :error-fn on-error
+     :timeout-fn on-timeout
+     :timeout (or (plist-get ctx :send-timeout)
+                  herdrel-chat-backend-send-timeout))))
+
+(defun herdrel-chat-backend-send-keys-async
+    (ctx keys on-success on-error on-timeout)
+  "Send KEYS for CTX asynchronously through Core `terminal.keys'.
+ON-SUCCESS, ON-ERROR and ON-TIMEOUT receive the async outcomes."
+  (herdrel-ensure-connected)
+  (herdrel-rpc-async-request
+   herdrel--conn 'terminal.keys
+   (list :terminal (plist-get ctx :address)
+         :keys (vconcat keys))
+   :success-fn on-success
+   :error-fn on-error
+   :timeout-fn on-timeout
+   :timeout (or (plist-get ctx :send-timeout)
+                herdrel-chat-backend-send-timeout)))
 
 (defun herdrel-chat-backend-exec-result (result)
   "Convert machine.exec RESULT plist to a decoded plist, or nil."
