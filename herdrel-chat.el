@@ -1126,48 +1126,49 @@ delivered."
     (user-error "Not in a Herdrel chat buffer"))
   (unless herdrel-chat--session
     (user-error "Chat buffer is not attached to a session"))
-  (let* ((start (marker-position herdrel-chat--input-start))
+  (let* ((session herdrel-chat--session)
+         (start (marker-position herdrel-chat--input-start))
          (text (string-trim-right (herdrel-chat--input-text) "\n")))
     (unless start
       (user-error "Chat input area is not initialized"))
     (when (string-empty-p text)
       (user-error "Nothing to send"))
-    (when (herdrel-chat--session-sending herdrel-chat--session)
+    (when (herdrel-chat--session-sending session)
       (user-error "A previous message is still being sent"))
     (let ((send-id (cl-incf herdrel-chat--send-counter)))
-      (setf (herdrel-chat--session-sending herdrel-chat--session)
+      (setf (herdrel-chat--session-sending session)
             (list :id send-id
                   :text text
                   :state 'pending
                   :buffer (current-buffer)
                   :user-count
-                  (herdrel-chat--count-user-items herdrel-chat--session)))
+                  (herdrel-chat--count-user-items session)))
       (let ((inhibit-read-only t)
             (buffer-undo-list t))
         (delete-region start (point-max))
         (goto-char start)
         (set-buffer-modified-p nil))
-      (herdrel-chat--session-notify herdrel-chat--session)
+      (herdrel-chat--session-notify session)
       (condition-case err
           (herdrel-chat--session-send-async
-           herdrel-chat--session text
+           session text
            (lambda (result)
              (herdrel-chat--handle-send-success
-              herdrel-chat--session send-id result))
+              session send-id result))
            (lambda (error)
              (herdrel-chat--handle-send-error
-              herdrel-chat--session send-id error))
+              session send-id error))
            (lambda ()
              (herdrel-chat--handle-send-timeout
-              herdrel-chat--session send-id)))
+              session send-id)))
         (error
          (let ((restored (herdrel-chat--restore-send-input
-                          herdrel-chat--session text))
+                          session text))
                (message (error-message-string err)))
-           (setf (herdrel-chat--session-sending herdrel-chat--session) nil
-                 (herdrel-chat--session-last-error herdrel-chat--session)
+           (setf (herdrel-chat--session-sending session) nil
+                 (herdrel-chat--session-last-error session)
                  (format "Send failed: %s" message))
-           (herdrel-chat--session-notify herdrel-chat--session)
+           (herdrel-chat--session-notify session)
            (user-error "Send failed: %s%s"
                        message
                        (if restored

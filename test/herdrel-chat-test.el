@@ -525,8 +525,10 @@
           (should-error (herdrel-chat-send) :type 'user-error)
           (should (equal (herdrel-chat--input-text) "next"))
           (herdrel-chat-clear-input)
-          ;; Success clears the pending send.
-          (funcall (nth 1 (car sent-calls)) (list :turn 2))
+          ;; Success clears the pending send even when the callback runs
+          ;; outside the chat buffer.
+          (with-temp-buffer
+            (funcall (nth 1 (car sent-calls)) (list :turn 2)))
           (should-not (herdrel-chat--session-sending session))
           (should-not (string-match-p "send: pending" header-line-format))
           ;; Definite rejection restores the input.
