@@ -115,7 +115,10 @@ a read-only Org view of its transcript.  The input area at the bottom is
 editable and starts with a top-level `* ❯` heading so Org folding the
 last turn never hides the prompt; `C-c C-c` is context-sensitive: on a
 blocked choice line it toggles the checkbox, and in the input area it
-sends.  Blocked questions render as Org checkboxes and support multiple
+sends.  Sending `/new` in the input area starts a new sibling agent
+session with the same backend, machine, working directory and logical
+group, and opens its chat view; the old session and chat transcript
+remain available.  Blocked questions render as Org checkboxes and support multiple
 selections or a free-text answer; answered questions stay in the
 transcript as read-only checked checkboxes with any free-text answer.
 User and Assistant

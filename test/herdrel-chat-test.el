@@ -986,6 +986,63 @@
           (kill-buffer buffer)))
       (should-error (herdrel-chat-open-terminal "t8") :type 'user-error))))
 
+(ert-deftest herdrel-chat-slash-new-starts-sibling-session ()
+  "Sending /new starts a sibling session with the same context."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-new*"))
+         (session (herdrel-chat-test--make-session
+                   "t7" :machine "devbox" :cwd "/srv/app"))
+         (calls nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--session session)
+          (setq-local herdrel-chat--address "t7")
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--view-register buffer session)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "/new")
+          (cl-letf (((symbol-function 'herdrel-terminals)
+                     (lambda (&rest args)
+                       (when (equal (plist-get args :address) "t7")
+                         (list (list :address "t7" :group "ops")))))
+                    ((symbol-function 'herdrel-terminal-field)
+                     (lambda (_record field)
+                       (when (eq field 'group) "ops")))
+                    ((symbol-function 'herdrel-agent-new)
+                     (lambda (&rest args)
+                       (push args calls)
+                       "t8")))
+            (herdrel-chat-send))
+          (should (equal (nreverse calls)
+                         '(("test" "devbox" "/srv/app" "ops"))))
+          (should (equal (herdrel-chat--input-text) ""))
+          (should-not (herdrel-chat--session-sending session)))
+      (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-slash-new-restores-input-on-error ()
+  "A failed /new restores the input for retry."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-new-error*"))
+         (session (herdrel-chat-test--make-session "t7")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--session session)
+          (setq-local herdrel-chat--address "t7")
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--view-register buffer session)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "/new")
+          (cl-letf (((symbol-function 'herdrel-terminals)
+                     (lambda (&rest _args) nil))
+                    ((symbol-function 'herdrel-agent-new)
+                     (lambda (&rest _args)
+                       (error "boom"))))
+            (should-error (herdrel-chat-send) :type 'user-error))
+          (should (equal (herdrel-chat--input-text) "/new"))
+          (should (string-match-p "New session failed: boom"
+                                  (herdrel-chat--session-last-error session))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-send-and-input-protection ()
   "Send asynchronously, restore on rejection, and verify ambiguous sends."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-send*"))

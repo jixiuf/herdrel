@@ -20,7 +20,8 @@
 (require 'herdrel-agent-backend)
 (require 'herdrel-chat-session)
 
-
+(declare-function herdrel-agent-new "herdrel-agent-commands"
+                  (backend &optional machine cwd group name task))
 
 (defface herdrel-chat-prompt
   '((t :inherit font-lock-keyword-face))
@@ -729,13 +730,43 @@ accepted for `revert-buffer' remapping."
              (lambda ()
                (herdrel-chat--handle-send-timeout session send-id)))))
 
+(defun herdrel-chat--start-new-session (session text)
+  "Start a sibling session for SESSION and restore TEXT on failure.
+The new session keeps SESSION's backend, machine, working directory
+and logical group when they are available."
+  (require 'herdrel-agent-commands)
+  (let* ((address (herdrel-chat--session-address session))
+         (record (car (herdrel-terminals :address address)))
+         (backend (herdrel-chat--session-backend session))
+         (machine (or (herdrel-chat--session-machine session)
+                      (and record (herdrel-terminal-field record 'machine))))
+         (cwd (or (herdrel-chat--session-cwd session)
+                  (and record (herdrel-terminal-field record 'cwd))))
+         (group (and record (herdrel-terminal-field record 'group))))
+    (condition-case err
+        (let ((new-address (herdrel-agent-new backend machine cwd group)))
+          (message "Started new session %s" new-address)
+          new-address)
+      (error
+       (let ((restored (herdrel-chat--restore-send-input session text))
+             (message (error-message-string err)))
+         (setf (herdrel-chat--session-last-error session)
+               (format "New session failed: %s" message))
+         (herdrel-chat--session-notify session)
+         (user-error "New session failed: %s%s"
+                     message
+                     (if restored
+                         " (input restored)"
+                       " (text saved to kill ring)")))))))
+
 ;;;###autoload
 (defun herdrel-chat-send ()
   "Send the editable input or blocked prompt answer.
 The input is removed immediately to prevent duplicate retries.  A
 definite backend rejection restores it; a timeout or lost connection
 waits for a fresh transcript snapshot to confirm whether the text was
-delivered."
+delivered.  Sending `/new' starts a sibling agent session instead of
+sending text to the current session."
   (interactive)
   (unless (derived-mode-p 'herdrel-chat-mode)
     (user-error "Not in a Herdrel chat buffer"))
@@ -756,8 +787,16 @@ delivered."
       (user-error "Nothing to send"))
     (when (herdrel-chat--session-sending session)
       (user-error "A previous message is still being sent"))
-    (let ((send-id (cl-incf herdrel-chat--send-counter)))
-      (setf (herdrel-chat--session-sending session)
+    (if (equal (string-trim text) "/new")
+        (progn
+          (let ((inhibit-read-only t)
+                (buffer-undo-list t))
+            (delete-region start (point-max))
+            (goto-char start)
+            (set-buffer-modified-p nil))
+          (herdrel-chat--start-new-session session text))
+      (let ((send-id (cl-incf herdrel-chat--send-counter)))
+        (setf (herdrel-chat--session-sending session)
             (append
              (list :id send-id
                    :text text
@@ -801,7 +840,7 @@ delivered."
                        message
                        (if restored
                            " (input restored)"
-                         " (text saved to kill ring)"))))))))
+                         " (text saved to kill ring)")))))))))
 
 ;;;###autoload
 (defun herdrel-chat-clear-input ()
