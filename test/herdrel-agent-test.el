@@ -112,6 +112,50 @@
         (should (equal (plist-get (car calls) :cwd)
                        (expand-file-name "~/vmacs/dots/")))))))
 
+(ert-deftest herdrel-agent-new-tramp-path-maps-machine-and-cwd ()
+  "A TRAMP CWD maps to its Core machine and strips the TRAMP prefix."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (herdrel-machine-tramp-alist '(("dev" . "/ssh:box:")))
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-remote" nil))))
+        (herdrel-agent-new "fake" nil "/ssh:box:/srv/app/")
+        (let ((args (car calls)))
+          (should (equal (plist-get args :on) "dev"))
+          (should (equal (plist-get args :cwd) "/srv/app/")))))))
+
+(ert-deftest herdrel-agent-tramp-cwd-requires-machine-mapping ()
+  "An unmapped TRAMP CWD without a machine is rejected clearly."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (herdrel-machine-tramp-alist nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil)))
+        (should-error (herdrel-agent-new "fake" nil "/ssh:box:/srv/app/")
+                      :type 'user-error)))))
+
+(ert-deftest herdrel-agent-tramp-cwd-strips-explicit-machine ()
+  "An explicit Core machine with a TRAMP CWD strips the prefix."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (herdrel-machine-tramp-alist '(("dev" . "/ssh:box:")))
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-remote2" nil))))
+        (herdrel-agent-new "fake" "dev" "/ssh:box:/srv/app/")
+        (let ((args (car calls)))
+          (should (equal (plist-get args :on) "dev"))
+          (should (equal (plist-get args :cwd) "/srv/app/")))))))
+
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
   "New-agent command opens chat after launch by default."
   (herdrel-agent-test--with-fake-backend

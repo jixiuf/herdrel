@@ -89,6 +89,14 @@ commands stay agent-neutral.
 - **`M-x herdrel-agent-resume-last`** resumes the most recent session
   for the current directory without opening the picker.
 
+From a TRAMP buffer with a unique
+[`herdrel-machine-tramp-alist`](configuration.md#writable-remote-editing-via-tramp)
+mapping, `herdrel-agent-new` inherits the mapped Core machine and
+defaults the working directory to the current TRAMP path (stripping the
+TRAMP prefix).  `herdrel-agent-resume` and `herdrel-agent-resume-last`
+operate on that machine as well; an unmapped TRAMP path with no
+explicit machine is rejected with a clear configuration error.
+
 For `fx`, saved sessions come from `fx sessions --all --json`, live
 terminal matching uses the reported pid, new sessions run `fx`, and
 resume runs `fx session resume <id>`.  Other agents plug into the same
