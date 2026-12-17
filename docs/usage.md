@@ -101,7 +101,9 @@ editable and starts with a top-level `* ❯` heading so Org folding the
 last turn never hides the prompt; `C-c C-c` is context-sensitive: on a
 blocked choice line it toggles the checkbox, and in the input area it
 sends.  Blocked questions render as Org checkboxes and support multiple
-selections or a free-text answer.  User and Assistant
+selections or a free-text answer; answered questions stay in the
+transcript as read-only checked checkboxes with any free-text answer.
+User and Assistant
 headings show the first meaningful content line; tool headings show the
 command directly and start folded; a new turn auto-folds turns older
 than the latest two.  Set
