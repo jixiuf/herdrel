@@ -194,14 +194,16 @@
     (should (equal (plist-get (nth 0 sessions) :title) "Fix parser"))
     (should (equal (plist-get (nth 0 sessions) :workspace-root) "/work/repo"))
     (should (= (plist-get (nth 0 sessions) :updated) 3000))
-    (should (= (plist-get (nth 0 sessions) :history-len) 7))
-    (should (equal (plist-get (nth 1 sessions) :title) ""))
-    (should (equal (plist-get (nth 1 sessions) :preview) "Older preview"))))
+    (should-not (plist-member (nth 0 sessions) :history-len))
+    ;; Empty titles fall back to the saved preview.
+    (should (equal (plist-get (nth 1 sessions) :title) "Older preview"))))
 
 (ert-deftest herdrel-fx-merge-sessions-marks-live ()
   "Merge live and saved fx sessions into generic records."
-  (let* ((saved (herdrel-fx-parse-saved
-                 (herdrel-agent-test--fixture "fx-sessions.json")))
+  (let* ((saved (plist-get
+                 (herdrel-fx-parse-saved-response
+                  (herdrel-agent-test--fixture "fx-sessions.json"))
+                 :sessions))
          (live (herdrel-fx-parse-live
                 (herdrel-agent-test--fixture "fx-live.json"))))
     (cl-letf (((symbol-function 'herdrel-chat-fx--terminal-for-pid)

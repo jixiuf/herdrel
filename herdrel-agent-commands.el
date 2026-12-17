@@ -173,6 +173,32 @@ of starting a duplicate resume process."
        (cons label session)))
    sessions))
 
+(defcustom herdrel-agent-session-list-timeout 20
+  "Seconds to wait for an interactive session-list request."
+  :type 'number
+  :group 'herdrel)
+
+(defun herdrel-agent--list-sessions-sync (spec ctx)
+  "List sessions for backend SPEC and CTX synchronously.
+Return the same plist passed to the backend callback, or an :error plist
+when the timeout expires."
+  (let ((done nil)
+        (result nil)
+        (deadline (+ (float-time) herdrel-agent-session-list-timeout)))
+    (herdrel-chat-backend-list-sessions
+     spec ctx
+     (lambda (value)
+       (unless done
+         (setq result value
+               done t))))
+    (while (and (not done) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (if done
+        result
+      (list :error
+            (format "Timed out listing sessions after %s seconds"
+                    herdrel-agent-session-list-timeout)))))
+
 (defun herdrel-agent--read-resume-args ()
   "Read arguments for `herdrel-agent-resume'."
   (herdrel-ensure-connected)
@@ -187,22 +213,24 @@ of starting a duplicate resume process."
   (interactive (herdrel-agent--read-resume-args))
   (herdrel-ensure-connected)
   (let* ((spec (herdrel-agent--backend-spec backend 'resume))
-         (ctx (list :backend backend :machine machine)))
-    (herdrel-chat-backend-list-sessions
-     spec ctx
-     (lambda (result)
-       (let ((error (plist-get result :error)))
-         (if error
-             (message "herdrel: %s" error)
-           (let ((sessions (herdrel-agent--sorted-sessions
-                            (or (plist-get result :sessions) nil))))
-             (if (null sessions)
-                 (message "herdrel: no sessions to resume for %s" backend)
-               (let* ((alist (herdrel-agent--session-completions sessions))
-                      (choice (completing-read "Resume session: " alist nil t)))
-                 (when choice
-                   (herdrel-agent-resume-session
-                    backend (cdr (assoc choice alist)))))))))))))
+         (ctx (list :backend backend :machine machine))
+         (result (herdrel-agent--list-sessions-sync spec ctx))
+         (error (plist-get result :error)))
+    (if error
+        (progn
+          (message "herdrel: %s" error)
+          nil)
+      (let ((sessions (herdrel-agent--sorted-sessions
+                       (or (plist-get result :sessions) nil))))
+        (if (null sessions)
+            (progn
+              (message "herdrel: no sessions to resume for %s" backend)
+              nil)
+          (let* ((alist (herdrel-agent--session-completions sessions))
+                 (choice (completing-read "Resume session: " alist nil t)))
+            (when choice
+              (herdrel-agent-resume-session
+               backend (cdr (assoc choice alist))))))))))
 
 (defun herdrel-agent--read-resume-last-args ()
   "Read arguments for `herdrel-agent-resume-last'."

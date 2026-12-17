@@ -77,23 +77,18 @@ SESSION is a live fx session plist with at least :id."
                                       "unknown error")))))
           (t
            (condition-case err
-               (let* ((detail (herdrel-fx-parse-detail stdout)))
-                 (funcall callback
-                          (list :ok t
-                                :ref session
-                                :session-id id
-                                :state (or (plist-get session :state) "unknown")
-                                :model (plist-get session :model)
-                                :items (or (plist-get detail :items) nil))))
+               (funcall callback
+                        (list :ok t
+                              :ref session
+                              :session-id id
+                              :state (or (plist-get session :state) "unknown")
+                              :model (plist-get session :model)
+                              :items (or (herdrel-fx-items stdout) nil)))
              (error
               (funcall callback
                        (list :error
                              (format "fx chat error: %s"
                                      (error-message-string err)))))))))))))
-
-(defun herdrel-chat-fx--fetch-session (ctx session callback)
-  "Resolve SESSION for CTX and fetch its detail into CALLBACK."
-  (herdrel-chat-fx--fetch-detail ctx session callback))
 
 (defun herdrel-chat-fx--no-session (_ctx callback)
   "Call CALLBACK with an empty snapshot when fx has no session yet."
@@ -146,7 +141,7 @@ error string when parsing output failed."
   (let ((session (herdrel-fx-select-session sessions pid
                                             (plist-get ctx :cwd))))
     (if session
-        (herdrel-chat-fx--fetch-session ctx session callback)
+        (herdrel-chat-fx--fetch-detail ctx session callback)
       (herdrel-chat-fx--no-session ctx callback))))
 
 (defun herdrel-chat-fx--fetch (ctx callback)

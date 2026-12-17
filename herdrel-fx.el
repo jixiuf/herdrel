@@ -318,18 +318,15 @@ Each session plist has :id, :pid, :title, :state, :model,
   (when (listp session)
     (let ((id (herdrel-fx--str session :id)))
       (when (and id (not (string-empty-p id)))
-        (let ((title (or (herdrel-fx--str session :title)
-                         (herdrel-fx--str session :preview)
-                         "")))
+        (let* ((raw-title (herdrel-fx--str session :title))
+               (title (if (and raw-title
+                               (not (string-empty-p (string-trim raw-title))))
+                          raw-title
+                        (or (herdrel-fx--str session :preview) ""))))
           (list :id id
                 :title title
-                :preview (herdrel-fx--str session :preview)
                 :workspace-root (herdrel-fx--str session :workspace_root)
-                :origin-workspace-root (herdrel-fx--str session :origin_workspace_root)
-                :created (herdrel-fx--int session :created_at_ms)
-                :updated (herdrel-fx--int session :updated_at_ms)
-                :history-len (herdrel-fx--int session :history_len)
-                :language (herdrel-fx--str session :conversation_language)))))))
+                :updated (herdrel-fx--int session :updated_at_ms)))))))
 
 (defun herdrel-fx-parse-saved-response (out)
   "Parse `fx sessions --all --json' output OUT into a response plist.
@@ -343,12 +340,6 @@ OUT is not a sessions object."
                (listp sessions))
       (list :ok t
             :sessions (delq nil (mapcar #'herdrel-fx--saved-session sessions))))))
-
-(defun herdrel-fx-parse-saved (out)
-  "Parse `fx sessions --all --json' output OUT into saved session plists.
-Each session plist has :id, :title, :workspace-root, :created,
-:updated, :history-len and related metadata."
-  (plist-get (herdrel-fx-parse-saved-response out) :sessions))
 
 (defun herdrel-fx--dir-related-p (dir other)
   "Return non-nil when normalized DIR and OTHER are equal or nested."
@@ -718,24 +709,17 @@ CALL has :name and :arguments-json."
                 (append item (list :turn index)))
               (nreverse items)))))
 
-(defun herdrel-fx-parse-detail (out)
-  "Return the fx detail plist parsed from `fx session --json' output OUT.
-The plist has :items and :history-len."
-  (let* ((obj (herdrel-fx--first-object out))
-         (history (and (listp obj) (plist-get obj :history)))
-         (items (when (listp history)
-                  (cl-loop
-                   for entry in history
-                   for index from 0
-                   when (listp entry)
-                   append (herdrel-fx--turn-items entry index)))))
-    (list :items items
-          :history-len (or (herdrel-fx--int obj :history_len) 0))))
-
 (defun herdrel-fx-items (out)
   "Return chat items parsed from `fx session <id> --json' output OUT.
 Each item is a plist with :id, :kind and kind-specific keys."
-  (plist-get (herdrel-fx-parse-detail out) :items))
+  (let* ((obj (herdrel-fx--first-object out))
+         (history (and (listp obj) (plist-get obj :history))))
+    (when (listp history)
+      (cl-loop
+       for entry in history
+       for index from 0
+       when (listp entry)
+       append (herdrel-fx--turn-items entry index)))))
 
 (defun herdrel-fx--log-entry (line)
   "Parse one JSON log LINE into a plist, or nil."
@@ -752,6 +736,20 @@ Each item is a plist with :id, :kind and kind-specific keys."
       (setcar state cell))
     (setcdr state cell)
     cell))
+
+(defun herdrel-fx--replace-cell-with-items (state cell items)
+  "Replace live CELL in STATE with ITEMS and return ITEMS' first cell.
+Update STATE's tail when CELL was the last cell."
+  (when items
+    (setcar cell (car items))
+    (let ((tail cell))
+      (dolist (item (cdr items))
+        (let ((new (cons item (cdr tail))))
+          (setcdr tail new)
+          (setq tail new)))
+      (when (eq (cdr state) cell)
+        (setcdr state tail))))
+  cell)
 
 (defun herdrel-fx--live-entry (entry state tools settled streaming-cell)
   "Apply one live log ENTRY to the mutable live turn state.
@@ -837,9 +835,11 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
                             (list :name name
                                   :arguments-json (plist-get item :input)
                                   :output output)))))
-                (if (and questions (= (length questions) 1))
-                    (setcar cell (car questions))
-                  (setcar cell updated))))))
+                (cond
+                 (questions
+                  (herdrel-fx--replace-cell-with-items state cell questions))
+                 ((eq (plist-get item :kind) 'tool)
+                  (setcar cell updated)))))))
         streaming-cell)
        (t streaming-cell)))))
 

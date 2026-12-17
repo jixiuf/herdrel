@@ -70,19 +70,17 @@
 
 (defun herdrel-chat--heading-summary (text)
   "Return a single heading line summarizing TEXT, or nil.
-Skip blank lines and Markdown code fences; fall back to the first
-nonempty line when TEXT contains only fenced content."
+Skip blank lines and Markdown code fences; return nil when TEXT has
+no non-fence content."
   (when (stringp text)
-    (let ((fallback nil))
-      (catch 'found
-        (dolist (line (split-string (replace-regexp-in-string "\r" "" text)
-                                    "\n"))
-          (let ((clean (string-trim line)))
-            (unless (string-empty-p clean)
-              (unless fallback (setq fallback clean))
-              (unless (string-match-p "\\`\\(?:```\\|~~~\\)" clean)
-                (throw 'found (herdrel-chat--single-line clean))))))
-        fallback))))
+    (catch 'found
+      (dolist (line (split-string (replace-regexp-in-string "\r" "" text)
+                                  "\n"))
+        (let ((clean (string-trim line)))
+          (unless (or (string-empty-p clean)
+                      (string-match-p "\\`\\(?:```\\|~~~\\)" clean))
+            (throw 'found (herdrel-chat--single-line clean)))))
+      nil)))
 
 (defun herdrel-chat--insert-heading (title id)
   "Insert Org heading TITLE tagged with chat item ID."
@@ -220,10 +218,12 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
              (insert "\n"))
            (if (string-match-p "\n" answer)
                (progn
-                 (insert "Answer:\n")
+                 (insert "Answer:\n#+begin_example\n")
                  (dolist (line (split-string answer "\n"))
-                   (insert "  " line "\n")))
-             (insert (format "Answer: %s\n" answer))))
+                   (insert (herdrel-org-escape-block-line line) "\n"))
+                 (insert "#+end_example\n"))
+             (insert (format "Answer: %s\n"
+                             (herdrel-chat--single-line answer)))))
          (insert "\n")))
       ('blocked
        (let* ((title (or (plist-get item :title) "blocked"))
@@ -239,7 +239,8 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
                     ""))
           id)
          (unless (string-empty-p prompt)
-           (insert prompt "\n\n"))
+           (herdrel-chat--insert-markdown prompt 2)
+           (insert "\n"))
          (dolist (option options)
            (let* ((start (point))
                   (number (plist-get option :number))
@@ -255,6 +256,7 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
              (let ((overlay (make-overlay start (point))))
                (overlay-put overlay 'keymap herdrel-chat-choice-keymap)
                (overlay-put overlay 'mouse-face 'highlight)
+               (overlay-put overlay 'herdrel-chat-choice number)
                (overlay-put overlay 'herdrel-chat-choice-overlay t))))
          (when options
            (insert (if multi
@@ -441,15 +443,19 @@ Items that already match the rendered prefix are left untouched."
     (user-error "Chat buffer is not attached to a session"))
   (herdrel-chat--blocked-toggle herdrel-chat--session number))
 
+(defun herdrel-chat--input-position-p ()
+  "Return non-nil when point is in the editable input area."
+  (let ((start (and (markerp herdrel-chat--input-start)
+                    (marker-position herdrel-chat--input-start))))
+    (and start (>= (point) start))))
+
 (defun herdrel-chat--choice-number-at-point ()
   "Return the blocked-prompt choice number at point, or nil.
-Read the text property, or parse a checkbox line for buffers rendered
-before the property was attached."
-  (or (get-text-property (point) 'herdrel-chat-choice)
-      (save-excursion
-        (beginning-of-line)
-        (when (looking-at "^[[:blank:]]*- \\[[ Xx]\\] \\[\\([0-9]+\\)\\]")
-          (string-to-number (match-string 1))))))
+Only active blocked-choice text or overlays carry the property; plain
+checkbox-looking text in history or the input area is ignored."
+  (unless (herdrel-chat--input-position-p)
+    (or (get-char-property (point) 'herdrel-chat-choice)
+        (get-text-property (point) 'herdrel-chat-choice))))
 
 (defun herdrel-chat-toggle-choice-at-point ()
   "Toggle the blocked-prompt choice at point."
@@ -595,7 +601,8 @@ otherwise send the current input with `herdrel-chat-send'."
     (with-current-buffer buffer
       (let ((inhibit-read-only t)
             (buffer-undo-list t))
-        (remove-overlays)
+        (remove-overlays (point-min) (point-max)
+                         'herdrel-chat-choice-overlay t)
         (erase-buffer)
         ;; Start the prompt as a top-level Org heading so interactive
         ;; folding of the last transcript heading stops before this line.
