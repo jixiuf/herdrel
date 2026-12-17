@@ -206,10 +206,12 @@
           (goto-char (match-end 0))
           (forward-line 1)
           (should (org-fold-folded-p (point)))
-          ;; The folded tool body must not swallow the input prompt.
+          ;; The folded tool body must not swallow the input prompt or
+          ;; the newline separating it from the folded heading.
           (goto-char (point-max))
           (search-backward "❯")
-          (should-not (org-fold-folded-p (point))))
+          (should-not (org-fold-folded-p (point)))
+          (should-not (get-char-property (1- (point)) 'invisible)))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-auto-folds-old-turns ()
@@ -246,7 +248,16 @@
             ;; Another new turn folds the older turns as well.
             (let ((four (append three (list (funcall turn 4)))))
               (herdrel-chat--render-items buffer (apply #'append four))
-              (should (equal (funcall folded-states) '(t t nil nil))))))
+              (should (equal (funcall folded-states) '(t t nil nil)))
+              ;; Folded ranges must leave the newline before each next
+              ;; turn heading visible, or folded headings collapse onto
+              ;; the first visual line.
+              (let ((markers herdrel-chat--item-markers))
+                (dolist (index '(2 4))
+                  (should-not
+                   (get-char-property
+                    (1- (marker-position (nth index markers)))
+                    'invisible)))))))
       (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-renders-tool-output-when-enabled ()
