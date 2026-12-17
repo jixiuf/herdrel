@@ -103,7 +103,7 @@
 (ert-deftest herdrel-fx-parses-answered-questions ()
   "Answered ask_user_question calls become question items with selections."
   (let* ((detail (herdrel-chat-test--fixture "fx-question-detail.json"))
-         (items (herdrel-fx-items detail))
+         (items (plist-get (herdrel-fx-parse-detail detail) :items))
          (questions (cl-remove-if-not
                      (lambda (item) (eq (plist-get item :kind) 'question))
                      items)))
@@ -215,7 +215,7 @@
                   "\\\"output_delta\\\":\\\" M file\\\\n\\\"}\"}]}]}}]}"))
          (tool (car (cl-remove-if-not
                      (lambda (item) (eq (plist-get item :kind) 'tool))
-                     (herdrel-fx-items detail)))))
+                     (plist-get (herdrel-fx-parse-detail detail) :items)))))
     (should (equal (plist-get tool :summary) "git status"))
     (should (equal (plist-get tool :output) " M file\n")))
   ;; A live preview can cut JSON mid-string; decode the prefix and mark it.
@@ -449,10 +449,12 @@
               (kill-buffer long-buffer))))
       (kill-buffer buffer))))
 
-(ert-deftest herdrel-fx-items-from-history ()
+(ert-deftest herdrel-fx-parse-detail-items ()
   "Build fx chat items from finished turns and their tools."
-  (let* ((items (herdrel-fx-items
-                 (herdrel-chat-test--fixture "fx-detail.json")))
+  (let* ((items (plist-get
+                 (herdrel-fx-parse-detail
+                  (herdrel-chat-test--fixture "fx-detail.json"))
+                 :items))
          (kinds (mapcar (lambda (item) (plist-get item :kind)) items))
          (tool (car (cl-remove-if-not
                      (lambda (item) (eq (plist-get item :kind) 'tool))

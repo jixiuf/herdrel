@@ -723,15 +723,6 @@ CALL has :name and :arguments-json."
    when (listp entry)
    append (herdrel-fx--turn-items entry index)))
 
-(defun herdrel-fx-items (out)
-  "Return chat items parsed from `fx session <id> --json' output OUT.
-Each item is a plist with :id, :kind and kind-specific keys.  Return
-nil both for an empty history and for unrecognized output."
-  (let* ((obj (herdrel-fx--first-object out))
-         (history (and (listp obj) (plist-get obj :history))))
-    (when (listp history)
-      (herdrel-fx--history-items history))))
-
 (defun herdrel-fx-parse-detail (out)
   "Parse `fx session <id> --json' output OUT into a response plist.
 Return `(:ok t :items ITEMS)' when OUT is a session detail object,

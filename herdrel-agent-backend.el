@@ -170,14 +170,13 @@ ON-SUCCESS, ON-ERROR and ON-TIMEOUT receive the async outcomes."
 
 (defun herdrel-agent-backend-exec-result (result)
   "Convert machine.exec RESULT plist to a decoded plist, or nil.
-The `:truncated' and `:timed-out' flags are preserved for callers that
-need to detect Core output limits or timeouts."
+The `:truncated' flag is preserved so callers can detect Core output
+limits."
   (when (listp result)
     (list :code (plist-get result :code)
           :stdout (herdrel-agent-backend-decode (plist-get result :stdout))
           :stderr (herdrel-agent-backend-decode (plist-get result :stderr))
-          :truncated (eq (plist-get result :truncated) t)
-          :timed-out (eq (plist-get result :timed_out) t))))
+          :truncated (eq (plist-get result :truncated) t))))
 
 (defun herdrel-agent-backend-exec (ctx argv callback)
   "Run ARGV through Core's `machine.exec' for chat context CTX.
