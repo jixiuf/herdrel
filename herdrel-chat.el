@@ -17,7 +17,7 @@
 (require 'herdrel-commands)
 (require 'herdrel-rpc)
 (require 'herdrel-org)
-(require 'herdrel-chat-backend)
+(require 'herdrel-agent-backend)
 (require 'herdrel-chat-session)
 
 
@@ -828,12 +828,12 @@ delivered."
 (defun herdrel-chat-open-terminal (address)
   "Open or reuse the chat buffer for terminal ADDRESS.
 Return the chat buffer."
-  (require 'herdrel-chat-backends)
+  (require 'herdrel-agent-backends)
   (herdrel-ensure-connected)
   (let ((record (car (herdrel-terminals :address address))))
     (unless record
       (user-error "Unknown terminal: %s" address))
-    (let* ((matched (herdrel-chat-backend-for-terminal record))
+    (let* ((matched (herdrel-agent-backend-for-terminal record))
            (session (herdrel-chat--session-for-terminal address record))
            (name (format "*herdrel-chat: %s*" address))
            (buffer (get-buffer-create name)))
