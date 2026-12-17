@@ -266,20 +266,35 @@ when the timeout expires."
                     herdrel-agent-session-list-timeout)))))
 
 (defun herdrel-agent--read-resume-args ()
-  "Read arguments for `herdrel-agent-resume' using `herdrel-run' defaults."
+  "Read arguments for `herdrel-agent-resume' using run defaults.
+By default the current workspace directory is used as the session
+scope; a prefix argument lists sessions from all workspaces."
   (herdrel-ensure-connected)
-  (let* ((machine (nth 0 (herdrel-read-run-args
-                          :group nil :cwd nil :line nil)))
-         (backend (herdrel-agent-read-backend 'resume)))
-    (list backend machine)))
+  (let* ((all-workspaces (and current-prefix-arg t))
+         (context-machine (herdrel-current-machine))
+         (context-cwd (herdrel-current-directory))
+         (machine (nth 0 (herdrel-read-run-args
+                          :group nil :cwd nil :line nil :prompt-all nil)))
+         (backend (herdrel-agent-read-backend 'resume))
+         (cwd (unless all-workspaces
+                (when (equal context-machine
+                             (or (herdrel--nonempty machine) 'local))
+                  context-cwd))))
+    (list backend machine cwd all-workspaces)))
 
 ;;;###autoload
-(defun herdrel-agent-resume (backend machine)
-  "List resumable sessions for BACKEND on MACHINE and resume one."
+(defun herdrel-agent-resume (backend &optional machine cwd all-workspaces)
+  "List resumable sessions for BACKEND on MACHINE and resume one.
+By default list sessions for CWD's workspace; with ALL-WORKSPACES
+non-nil list sessions from every workspace on MACHINE."
   (interactive (herdrel-agent--read-resume-args))
   (herdrel-ensure-connected)
-  (let* ((spec (herdrel-agent--backend-spec backend 'resume))
-         (ctx (list :backend backend :machine machine))
+  (let* ((location (herdrel-agent--normalize-location machine cwd))
+         (machine (car location))
+         (cwd (unless all-workspaces (cdr location)))
+         (spec (herdrel-agent--backend-spec backend 'resume))
+         (ctx (list :backend backend :machine machine :cwd cwd
+                    :all-workspaces (and all-workspaces t)))
          (result (herdrel-agent--list-sessions-sync spec ctx))
          (error (plist-get result :error)))
     (if error
