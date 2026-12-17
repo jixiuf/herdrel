@@ -1323,6 +1323,22 @@
             (should (string-match-p "^- \\[ \\] \\[3\\] Other (free text)$"
                                     (buffer-string)))
             (should (string-match-p "Toggle any choices" (buffer-string)))
+            ;; SPC on a read-only choice line toggles it and keeps point
+            ;; on that line for a second toggle.
+            (goto-char (point-min))
+            (should (re-search-forward "^- \\[ \\] \\[1\\] staging$" nil t))
+            (goto-char (match-beginning 0))
+            (should (eq (key-binding (kbd "SPC"))
+                        #'herdrel-chat-toggle-choice-at-point))
+            (should (eq (key-binding (kbd "C-c C-c")) #'herdrel-chat-send))
+            (call-interactively (key-binding (kbd "SPC")))
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+            (call-interactively (key-binding (kbd "SPC")))
+            (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
             ;; Toggle choices: question allows multiple selections.
             (herdrel-chat--blocked-toggle session 1)
             (herdrel-chat--blocked-toggle session 2)
