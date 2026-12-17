@@ -184,12 +184,15 @@ pasting, so this should stay well above that limit."
                   :multi nil))))))
 
 (defun herdrel-chat--blocked-selected (session info)
-  "Return selected option numbers for SESSION's blocked INFO."
+  "Return selected option numbers for SESSION's blocked INFO.
+Return a fresh list so callers and rendered items cannot mutate the
+stored selection through list sharing."
   (let ((selection (herdrel-chat--session-blocked-selection session)))
     (if (and selection
              (equal (plist-get selection :key)
                     (plist-get info :key)))
-        (or (plist-get selection :choices) nil)
+        (let ((choices (plist-get selection :choices)))
+          (and choices (copy-sequence choices)))
       nil)))
 
 (defun herdrel-chat--blocked-multi-p (info)
@@ -211,13 +214,13 @@ pasting, so this should stay well above that limit."
       (let* ((selected (herdrel-chat--blocked-selected session info))
              (multi (herdrel-chat--blocked-multi-p info))
              (next (if (memql number selected)
-                       (delq number selected)
+                       (cl-remove number selected)
                      (if multi
                          (cons number selected)
                        (list number)))))
         (setf (herdrel-chat--session-blocked-selection session)
               (list :key (plist-get info :key)
-                    :choices (sort next #'<)))
+                    :choices (sort (copy-sequence next) #'<)))
         (herdrel-chat--session-notify session)))))
 
 (defun herdrel-chat--session-visible-p (session)
@@ -716,10 +719,10 @@ session generation while it was in flight."
                    (herdrel-address-machine address)
                    (herdrel-chat--session-pid session)
                    (herdrel-chat--terminal-pid record)))
-           (herdrel-chat--session-notify session)
            (when (and (herdrel-chat--session-blocked-selection session)
                       (not (herdrel-chat--core-blocked-p session)))
              (setf (herdrel-chat--session-blocked-selection session) nil))
+           (herdrel-chat--session-notify session)
            (let* ((spec (herdrel-chat--session-spec session))
                   (handler (plist-get spec :on-core-event))
                   (event (list :type type :detail detail :record record))

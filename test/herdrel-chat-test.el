@@ -1409,7 +1409,9 @@
             (setq-local herdrel-chat--session session)
             (herdrel-chat--view-init buffer)
             (herdrel-chat--view-register buffer session)
+            (font-lock-mode 1)
             (herdrel-chat--view-update buffer session)
+            (font-lock-ensure)
             (should (string-match-p "\\* Blocked: question (Q1 of 3)"
                                     (buffer-string)))
             (should (string-match-p "^Which environment\\?$"
@@ -1428,6 +1430,14 @@
                         #'herdrel-chat-toggle-choice-at-point))
             (should (eq (key-binding (kbd "C-c C-c"))
                         #'herdrel-chat-ctrl-c-ctrl-c))
+            (should (eq (lookup-key herdrel-chat-choice-keymap [mouse-1])
+                        #'herdrel-chat-toggle-choice-mouse))
+            (should (eq (lookup-key herdrel-chat-choice-keymap
+                                    [double-mouse-1])
+                        #'herdrel-chat-toggle-choice-mouse))
+            (should (eq (lookup-key herdrel-chat-choice-keymap
+                                    [triple-mouse-1])
+                        #'herdrel-chat-toggle-choice-mouse))
             (call-interactively (key-binding (kbd "SPC")))
             (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
                                     (buffer-string)))
@@ -1451,6 +1461,8 @@
             (let ((line-start (line-beginning-position))
                   (line-end (line-end-position))
                   (inhibit-read-only t))
+              (remove-overlays line-start line-end
+                               'herdrel-chat-choice-overlay t)
               (remove-text-properties
                line-start line-end '(keymap nil herdrel-chat-choice nil))
               (goto-char line-start)
@@ -1468,6 +1480,15 @@
             (herdrel-chat--blocked-toggle session 2)
             (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
                                     (buffer-string)))
+            (should (string-match-p "^- \\[X\\] \\[2\\] production$"
+                                    (buffer-string)))
+            ;; Removing a non-head choice must also redraw its checkbox.
+            (herdrel-chat--blocked-toggle session 2)
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should (string-match-p "^- \\[ \\] \\[2\\] production$"
+                                    (buffer-string)))
+            (herdrel-chat--blocked-toggle session 2)
             (should (string-match-p "^- \\[X\\] \\[2\\] production$"
                                     (buffer-string)))
             ;; The rendered choice carries its toggle property.

@@ -29,7 +29,10 @@
 
 (defvar herdrel-chat-choice-keymap
   (let ((map (make-sparse-keymap)))
-    (define-key map [mouse-1] #'herdrel-chat-toggle-choice-mouse)
+    ;; Repeated clicks on the same position arrive as double/triple click
+    ;; events, which do not fall back to the `mouse-1' binding.
+    (dolist (key '([mouse-1] [double-mouse-1] [triple-mouse-1]))
+      (define-key map key #'herdrel-chat-toggle-choice-mouse))
     (define-key map (kbd "RET") #'herdrel-chat-toggle-choice-at-point)
     (define-key map (kbd "SPC") #'herdrel-chat-toggle-choice-at-point)
     map)
@@ -245,11 +248,14 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
              (insert (format "- [%s] [%d] %s\n"
                              (if (memql number selected) "X" " ")
                              number label))
-             (add-text-properties
-              start (point)
-              (list 'herdrel-chat-choice number
-                    'mouse-face 'highlight
-                    'keymap herdrel-chat-choice-keymap))))
+             (add-text-properties start (point)
+                                  (list 'herdrel-chat-choice number))
+             ;; Org font-lock removes the `keymap' and `mouse-face' text
+             ;; properties, so attach the choice keymap with an overlay.
+             (let ((overlay (make-overlay start (point))))
+               (overlay-put overlay 'keymap herdrel-chat-choice-keymap)
+               (overlay-put overlay 'mouse-face 'highlight)
+               (overlay-put overlay 'herdrel-chat-choice-overlay t))))
          (when options
            (insert (if multi
                        "\nToggle any choices with mouse, RET, SPC or C-c C-c, or type a free-text answer below. "
@@ -370,6 +376,8 @@ Items that already match the rendered prefix are left untouched."
                   (dolist (m (nthcdr k markers))
                     (set-marker m nil))
                   (setq markers (cl-subseq markers 0 k))
+                  (remove-overlays start end
+                                   'herdrel-chat-choice-overlay t)
                   (delete-region start end)
                   (set-marker herdrel-chat--transcript-end start)))
               (goto-char (marker-position herdrel-chat--transcript-end))
@@ -476,6 +484,14 @@ otherwise send the current input with `herdrel-chat-send'."
       (herdrel-chat-space)
     (herdrel-chat-send)))
 
+(defun herdrel-chat-return ()
+  "Toggle the blocked choice at point, or run `org-return'."
+  (interactive)
+  (let ((number (herdrel-chat--choice-number-at-point)))
+    (if number
+        (herdrel-chat-toggle-choice number)
+      (org-return))))
+
 (defun herdrel-chat-toggle-choice-mouse (event)
   "Toggle the blocked-prompt choice clicked by mouse EVENT."
   (interactive "e")
@@ -579,6 +595,7 @@ otherwise send the current input with `herdrel-chat-send'."
     (with-current-buffer buffer
       (let ((inhibit-read-only t)
             (buffer-undo-list t))
+        (remove-overlays)
         (erase-buffer)
         ;; Start the prompt as a top-level Org heading so interactive
         ;; folding of the last transcript heading stops before this line.
@@ -647,6 +664,7 @@ kill ring and return nil."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map org-mode-map)
     (define-key map (kbd "SPC") #'herdrel-chat-space)
+    (define-key map (kbd "RET") #'herdrel-chat-return)
     (define-key map (kbd "C-c C-c") #'herdrel-chat-ctrl-c-ctrl-c)
     (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
     (define-key map [remap revert-buffer] #'herdrel-chat-refresh)
