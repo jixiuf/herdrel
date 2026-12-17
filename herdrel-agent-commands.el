@@ -63,23 +63,11 @@ Set this to nil to keep the terminal view instead."
     spec))
 
 (defun herdrel-agent--read-new-args ()
-  "Read arguments for `herdrel-agent-new'."
+  "Read arguments for `herdrel-agent-new' using `herdrel-run' defaults."
   (herdrel-ensure-connected)
-  (let* ((backend (herdrel-agent-read-backend 'new))
-         (machine (if current-prefix-arg
-                      (herdrel-read-machine)
-                    (herdrel--run-machine)))
-         (prefix (file-remote-p default-directory))
-         (remote-cwd (when (and machine prefix
-                                (equal machine (herdrel--tramp-machine prefix)))
-                       (file-remote-p default-directory 'localname)))
-         (cwd (if remote-cwd
-                  (herdrel--nonempty
-                   (read-string (format "Working directory on %s: " machine)
-                                remote-cwd))
-                (herdrel-read-directory machine)))
-         (group (herdrel--nonempty (herdrel-read-group))))
-    (list backend machine cwd group nil)))
+  (let* ((args (herdrel-read-run-args :line nil))
+         (backend (herdrel-agent-read-backend 'new)))
+    (list backend (nth 0 args) (nth 2 args) (nth 1 args) nil)))
 
 (defun herdrel-agent--normalize-location (machine cwd)
   "Return (MACHINE . CWD) with local and TRAMP paths normalized.
@@ -278,12 +266,12 @@ when the timeout expires."
                     herdrel-agent-session-list-timeout)))))
 
 (defun herdrel-agent--read-resume-args ()
-  "Read arguments for `herdrel-agent-resume'."
+  "Read arguments for `herdrel-agent-resume' using `herdrel-run' defaults."
   (herdrel-ensure-connected)
-  (list (herdrel-agent-read-backend 'resume)
-        (if current-prefix-arg
-            (herdrel-read-machine)
-          (herdrel--run-machine))))
+  (let* ((machine (nth 0 (herdrel-read-run-args
+                          :group nil :cwd nil :line nil)))
+         (backend (herdrel-agent-read-backend 'resume)))
+    (list backend machine)))
 
 ;;;###autoload
 (defun herdrel-agent-resume (backend machine)
@@ -311,13 +299,12 @@ when the timeout expires."
                backend (cdr (assoc choice alist))))))))))
 
 (defun herdrel-agent--read-resume-last-args ()
-  "Read arguments for `herdrel-agent-resume-last'."
+  "Read arguments for `herdrel-agent-resume-last' using run defaults."
   (herdrel-ensure-connected)
-  (list (herdrel-agent-read-backend 'resume-last)
-        (if current-prefix-arg
-            (herdrel-read-machine)
-          (herdrel--run-machine))
-        nil))
+  (let* ((machine (nth 0 (herdrel-read-run-args
+                          :group nil :cwd nil :line nil)))
+         (backend (herdrel-agent-read-backend 'resume-last)))
+    (list backend machine nil)))
 
 ;;;###autoload
 (defun herdrel-agent-resume-last (backend &optional machine cwd)
@@ -327,7 +314,11 @@ Return the new or attached Core terminal address."
   (herdrel-ensure-connected)
   (let* ((spec (herdrel-agent--backend-spec backend 'resume-last))
          (location (herdrel-agent--normalize-location
-                    machine (or cwd (herdrel-current-directory))))
+                    machine
+                    (or cwd
+                        (when (equal (herdrel-current-machine)
+                                     (or (herdrel--nonempty machine) 'local))
+                          (herdrel-current-directory)))))
          (machine (car location))
          (cwd (cdr location))
          (ctx (list :backend backend :machine machine :cwd cwd))
