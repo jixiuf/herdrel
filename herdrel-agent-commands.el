@@ -69,9 +69,39 @@ Set this to nil to keep the terminal view instead."
          (machine (if current-prefix-arg
                       (herdrel-read-machine)
                     (herdrel--run-machine)))
-         (cwd (herdrel-read-directory machine))
+         (prefix (file-remote-p default-directory))
+         (remote-cwd (when (and machine prefix
+                                (equal machine (herdrel--tramp-machine prefix)))
+                       (file-remote-p default-directory 'localname)))
+         (cwd (if remote-cwd
+                  (herdrel--nonempty
+                   (read-string (format "Working directory on %s: " machine)
+                                remote-cwd))
+                (herdrel-read-directory machine)))
          (group (herdrel--nonempty (herdrel-read-group))))
     (list backend machine cwd group nil)))
+
+(defun herdrel-agent--normalize-location (machine cwd)
+  "Return (MACHINE . CWD) with local and TRAMP paths normalized.
+A local tilde path is expanded.  A TRAMP CWD is stripped to its path on
+the target machine; MACHINE is inferred from `herdrel-machine-tramp-alist'
+when omitted."
+  (let ((machine (herdrel--nonempty machine)))
+    (if (and (stringp cwd) (file-remote-p cwd))
+        (let* ((prefix (file-remote-p cwd))
+               (mapped (herdrel--tramp-machine prefix))
+               (target (or machine mapped)))
+          (when (and target mapped (not (equal target mapped)))
+            (user-error "TRAMP path %s maps to machine %s, not %s"
+                        cwd mapped target))
+          (unless target
+            (user-error "TRAMP path %s needs a Core machine; configure `herdrel-machine-tramp-alist' or pass MACHINE"
+                        cwd))
+          (cons target (file-remote-p cwd 'localname)))
+      (cons machine
+            (if (and (not machine) (herdrel--nonempty cwd))
+                (expand-file-name cwd)
+              cwd)))))
 
 (defun herdrel-agent--unique-terminal-name (base)
   "Return BASE or a numbered variant not used by any live Core terminal."
@@ -96,12 +126,11 @@ COMMAND is a validated backend command plist.  Return the new Core
 terminal address."
   (let* ((argv (plist-get command :argv))
          (line (plist-get command :line))
-         (cwd (or (plist-get command :cwd) cwd))
-         (machine (or (plist-get command :machine) machine))
-         (cwd (if (and (not (herdrel--nonempty machine))
-                       (herdrel--nonempty cwd))
-                  (expand-file-name cwd)
-                cwd))
+         (location (herdrel-agent--normalize-location
+                    (or (plist-get command :machine) machine)
+                    (or (plist-get command :cwd) cwd)))
+         (machine (car location))
+         (cwd (cdr location))
          (name (herdrel-agent--unique-terminal-name
                 (or name (plist-get command :name))))
          (result
@@ -144,7 +173,10 @@ terminal name, and TASK an optional initial message sent after launch.
 Return the new Core terminal address."
   (interactive (herdrel-agent--read-new-args))
   (herdrel-ensure-connected)
-  (let* ((spec (herdrel-agent--backend-spec backend 'new))
+  (let* ((location (herdrel-agent--normalize-location machine cwd))
+         (machine (car location))
+         (cwd (cdr location))
+         (spec (herdrel-agent--backend-spec backend 'new))
          (ctx (list :backend backend :machine machine :cwd cwd))
          (command (herdrel-agent-backend-new-command
                    spec ctx (list :name name :group group :task task)))
@@ -165,8 +197,11 @@ of starting a duplicate resume process."
         (progn
           (herdrel-agent--open-terminal terminal)
           terminal)
-      (let* ((machine (plist-get session :machine))
-             (cwd (plist-get session :cwd))
+      (let* ((location (herdrel-agent--normalize-location
+                        (plist-get session :machine)
+                        (plist-get session :cwd)))
+             (machine (car location))
+             (cwd (cdr location))
              (ctx (list :backend backend :machine machine :cwd cwd))
              (command (herdrel-agent-backend-resume-command
                        spec ctx session))
@@ -270,7 +305,10 @@ Return the new or attached Core terminal address."
   (interactive (herdrel-agent--read-resume-last-args))
   (herdrel-ensure-connected)
   (let* ((spec (herdrel-agent--backend-spec backend 'resume-last))
-         (cwd (or cwd (herdrel-current-directory)))
+         (location (herdrel-agent--normalize-location
+                    machine (or cwd (herdrel-current-directory))))
+         (machine (car location))
+         (cwd (cdr location))
          (ctx (list :backend backend :machine machine :cwd cwd))
          (command (herdrel-agent-backend-resume-last-command spec ctx))
          (address (herdrel-agent--launch command machine cwd nil nil nil)))
