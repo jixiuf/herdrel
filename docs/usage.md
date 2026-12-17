@@ -122,7 +122,10 @@ last turn never hides the prompt; `C-c C-c` is context-sensitive: on a
 blocked choice line it toggles the checkbox, and in the input area it
 sends.  Sending `/new` in the input area starts a new sibling agent
 session with the same backend, machine, working directory and logical
-group, and opens its chat view.  Session switches started from a chat
+group, and opens its chat view.  The chat Org buffer's `default-directory`
+follows the terminal's working directory (mapped through TRAMP for
+configured remote machines), so local file and project commands use the
+session directory.  Session switches started from a chat
 buffer (`/new`, `herdrel-agent-new`, `herdrel-agent-resume` and
 `herdrel-agent-resume-last`) kill the previous chat buffer by default;
 set `herdrel-chat-kill-old-buffer` to `nil` to keep the old chat

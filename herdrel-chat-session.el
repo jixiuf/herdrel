@@ -739,7 +739,11 @@ session generation while it was in flight."
                    (herdrel-chat--session-machine session)
                    (herdrel-address-machine address)
                    (herdrel-chat--session-pid session)
-                   (herdrel-chat--terminal-pid record)))
+                   (herdrel-chat--terminal-pid record))
+           (dolist (buffer (herdrel-chat--session-views session))
+             (herdrel-vt-sync-cwd buffer
+                                  (herdrel-terminal-cwd record)
+                                  (herdrel-address-machine address))))
            (when (and (herdrel-chat--session-blocked-selection session)
                       (not (herdrel-chat--core-blocked-p session)))
              (setf (herdrel-chat--session-blocked-selection session) nil))

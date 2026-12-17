@@ -1019,6 +1019,33 @@
                                (reusable-frames . visible))))
             (kill-buffer buffer)))))))
 
+(ert-deftest herdrel-chat-open-syncs-default-directory ()
+  "Chat buffers follow the terminal working directory."
+  (let ((dir (file-name-as-directory
+              (make-temp-file "herdrel-chat-cwd-" t)))
+        (record nil))
+    (unwind-protect
+        (progn
+          (setq record (list :address "t7" :state "live"
+                             :foreground (list :name "fx"
+                                               :cwd (directory-file-name dir)
+                                               :pid 12)))
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel-terminals)
+                     (lambda (&rest _args) (list record)))
+                    ((symbol-function 'pop-to-buffer)
+                     (lambda (buffer &optional _action) buffer))
+                    ((symbol-function 'herdrel-chat--session-refresh)
+                     (lambda (_session &optional _delay) nil))
+                    ((symbol-function 'herdrel-chat--session-force-refresh)
+                     (lambda (_session) nil)))
+            (let ((buffer (herdrel-chat-open-terminal "t7")))
+              (unwind-protect
+                  (with-current-buffer buffer
+                    (should (equal default-directory dir)))
+                (kill-buffer buffer)))))
+      (delete-directory dir t))))
+
 (ert-deftest herdrel-chat-slash-new-starts-sibling-session ()
   "Sending /new starts a sibling session with the same context."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-new*"))

@@ -945,6 +945,9 @@ and `display-buffer-alist'.  Return the chat buffer."
             (herdrel-terminal-cwd record)
             (herdrel-chat--session-pid session)
             (herdrel-chat--terminal-pid record))
+      (herdrel-vt-sync-cwd buffer
+                           (herdrel-chat--session-cwd session)
+                           (herdrel-chat--session-machine session))
       (with-current-buffer buffer
         (unless (derived-mode-p 'herdrel-chat-mode)
           (herdrel-chat-mode))
