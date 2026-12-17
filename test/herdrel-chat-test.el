@@ -786,6 +786,18 @@
            (with-current-buffer chat herdrel-chat--session))
           (kill-buffer chat))))))
 
+(ert-deftest herdrel-chat-space-input-fallback ()
+  "SPC in the editable input area still inserts a space."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-space*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (call-interactively (key-binding (kbd "SPC")))
+          (should (equal (herdrel-chat--input-text) " ")))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-shell-command-quoting ()
   "Quote paths for the login shell wrapper."
   (should (equal (herdrel-chat-backend-shell-quote "/a b/it's")
@@ -1339,6 +1351,23 @@
             (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
                                     (buffer-string)))
             (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+            ;; A buffer rendered before the choice keymap property existed
+            ;; still toggles with SPC through the mode keymap's fallback.
+            (let ((line-start (line-beginning-position))
+                  (line-end (line-end-position))
+                  (inhibit-read-only t))
+              (remove-text-properties
+               line-start line-end '(keymap nil herdrel-chat-choice nil))
+              (goto-char line-start)
+              (should (eq (key-binding (kbd "SPC")) #'herdrel-chat-space))
+              (call-interactively (key-binding (kbd "SPC")))
+              (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
+                                      (buffer-string)))
+              (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+              ;; Restore unchecked state through the same path.
+              (call-interactively (key-binding (kbd "SPC")))
+              (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
+                                      (buffer-string))))
             ;; Toggle choices: question allows multiple selections.
             (herdrel-chat--blocked-toggle session 1)
             (herdrel-chat--blocked-toggle session 2)

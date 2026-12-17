@@ -392,13 +392,39 @@ Items that already match the rendered prefix are left untouched."
     (user-error "Chat buffer is not attached to a session"))
   (herdrel-chat--blocked-toggle herdrel-chat--session number))
 
+(defun herdrel-chat--choice-number-at-point ()
+  "Return the blocked-prompt choice number at point, or nil.
+Read the text property, or parse a checkbox line for buffers rendered
+before the property was attached."
+  (or (get-text-property (point) 'herdrel-chat-choice)
+      (save-excursion
+        (beginning-of-line)
+        (when (looking-at "^[[:blank:]]*- \\[[ Xx]\\] \\[\\([0-9]+\\)\\]")
+          (string-to-number (match-string 1))))))
+
 (defun herdrel-chat-toggle-choice-at-point ()
   "Toggle the blocked-prompt choice at point."
   (interactive)
-  (let ((number (get-text-property (point) 'herdrel-chat-choice)))
+  (let ((number (herdrel-chat--choice-number-at-point)))
     (unless number
       (user-error "No choice at point"))
     (herdrel-chat-toggle-choice number)))
+
+(defun herdrel-chat-space ()
+  "Toggle the blocked choice at point, or insert a space in the input area."
+  (interactive)
+  (let ((number (herdrel-chat--choice-number-at-point))
+        (input-start (and (markerp herdrel-chat--input-start)
+                          (marker-position herdrel-chat--input-start))))
+    (cond
+     (number
+      (herdrel-chat-toggle-choice number))
+     ((or (null input-start) (>= (point) input-start))
+      (if (eq last-command-event ?\s)
+          (self-insert-command 1)
+        (insert " ")))
+     (t
+      (user-error "Move point to a checkbox line")))))
 
 (defun herdrel-chat-toggle-choice-mouse (event)
   "Toggle the blocked-prompt choice clicked by mouse EVENT."
@@ -570,6 +596,7 @@ kill ring and return nil."
 (defvar herdrel-chat-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map org-mode-map)
+    (define-key map (kbd "SPC") #'herdrel-chat-space)
     (define-key map (kbd "C-c C-c") #'herdrel-chat-send)
     (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
     (define-key map [remap revert-buffer] #'herdrel-chat-refresh)
