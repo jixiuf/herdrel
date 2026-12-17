@@ -735,7 +735,8 @@ accepted for `revert-buffer' remapping."
 The new session keeps SESSION's backend, machine, working directory
 and logical group when they are available."
   (require 'herdrel-agent-commands)
-  (let* ((address (herdrel-chat--session-address session))
+  (let* ((old-buffer (current-buffer))
+         (address (herdrel-chat--session-address session))
          (record (car (herdrel-terminals :address address)))
          (backend (herdrel-chat--session-backend session))
          (machine (or (herdrel-chat--session-machine session)
@@ -745,6 +746,14 @@ and logical group when they are available."
          (group (and record (herdrel-terminal-field record 'group))))
     (condition-case err
         (let ((new-address (herdrel-agent-new backend machine cwd group)))
+          (when (and herdrel-chat-new-kill-old-buffer
+                     (buffer-live-p old-buffer)
+                     (not (eq old-buffer (current-buffer)))
+                     (with-current-buffer old-buffer
+                       (derived-mode-p 'herdrel-chat-mode)))
+            (with-current-buffer old-buffer
+              (set-buffer-modified-p nil))
+            (kill-buffer old-buffer))
           (message "Started new session %s" new-address)
           new-address)
       (error

@@ -117,8 +117,11 @@ last turn never hides the prompt; `C-c C-c` is context-sensitive: on a
 blocked choice line it toggles the checkbox, and in the input area it
 sends.  Sending `/new` in the input area starts a new sibling agent
 session with the same backend, machine, working directory and logical
-group, and opens its chat view; the old session and chat transcript
-remain available.  Blocked questions render as Org checkboxes and support multiple
+group, and opens its chat view.  By default `/new` kills the previous
+chat buffer so the experience matches starting a fresh session;
+set `herdrel-chat-new-kill-old-buffer` to `nil` to keep the old chat
+buffer.  The old Core terminal/session itself is not terminated.
+Blocked questions render as Org checkboxes and support multiple
 selections or a free-text answer; answered questions stay in the
 transcript as read-only checked checkboxes with any free-text answer.
 User and Assistant
