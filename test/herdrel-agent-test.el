@@ -452,6 +452,33 @@
                      '("fx sessions --live --all --json"
                        "fx sessions --all --json --limit 100"))))))
 
+(ert-deftest herdrel-fx-fetch-detail-reduces-tail-when-core-truncates ()
+  "Large fx session detail retries with a smaller tail after Core truncation."
+  (let ((commands nil)
+        (result nil)
+        (detail (herdrel-agent-test--fixture "fx-detail.json")))
+    (cl-letf (((symbol-function 'herdrel-agent-backend-exec-login)
+               (lambda (_ctx command callback &rest _)
+                 (push command commands)
+                 (let ((tail (and (string-match "--tail \\([0-9]+\\)" command)
+                                  (string-to-number (match-string 1 command)))))
+                   (funcall callback
+                            (list :code 0
+                                  :truncated (and (> tail 50) t)
+                                  :stdout (if (> tail 50) "{\"truncated\"" detail)
+                                  :stderr ""))))))
+      (herdrel-agent-fx--fetch-detail
+       (list :tail 200)
+       (list :id "s1" :state "idle" :model "m")
+       (lambda (value) (setq result value)))
+      (should (plist-get result :ok))
+      (should (equal (plist-get result :session-id) "s1"))
+      (should (plist-get result :items))
+      (should (equal (nreverse commands)
+                     '("fx session 's1' --json --tail 200"
+                       "fx session 's1' --json --tail 100"
+                       "fx session 's1' --json --tail 50"))))))
+
 (ert-deftest herdrel-fx-list-sessions-fetches-all-saved-pages ()
   "Saved fx sessions are collected across cursor pages."
   (let* ((commands nil)

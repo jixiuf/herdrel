@@ -715,17 +715,31 @@ CALL has :name and :arguments-json."
                 (append item (list :turn index)))
               (nreverse items)))))
 
+(defun herdrel-fx--history-items (history)
+  "Return chat items for HISTORY entries."
+  (cl-loop
+   for entry in history
+   for index from 0
+   when (listp entry)
+   append (herdrel-fx--turn-items entry index)))
+
 (defun herdrel-fx-items (out)
   "Return chat items parsed from `fx session <id> --json' output OUT.
-Each item is a plist with :id, :kind and kind-specific keys."
+Each item is a plist with :id, :kind and kind-specific keys.  Return
+nil both for an empty history and for unrecognized output."
   (let* ((obj (herdrel-fx--first-object out))
          (history (and (listp obj) (plist-get obj :history))))
     (when (listp history)
-      (cl-loop
-       for entry in history
-       for index from 0
-       when (listp entry)
-       append (herdrel-fx--turn-items entry index)))))
+      (herdrel-fx--history-items history))))
+
+(defun herdrel-fx-parse-detail (out)
+  "Parse `fx session <id> --json' output OUT into a response plist.
+Return `(:ok t :items ITEMS)' when OUT is a session detail object,
+including an empty history, or nil when OUT is malformed or truncated."
+  (let* ((obj (herdrel-fx--first-object out))
+         (history (and (listp obj) (plist-get obj :history))))
+    (when (and (listp obj) (listp history))
+      (list :ok t :items (herdrel-fx--history-items history)))))
 
 (defun herdrel-fx--log-entry (line)
   "Parse one JSON log LINE into a plist, or nil."
