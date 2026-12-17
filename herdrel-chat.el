@@ -318,11 +318,14 @@ Items that already match the rendered prefix are left untouched."
           (let ((modified (buffer-modified-p))
                 (buffer-undo-list t)
                 (inhibit-modification-hooks t)
-                (inhibit-read-only t))
+                (inhibit-read-only t)
+                (restore-point nil))
             (save-excursion
               (when (< k old-len)
                 (let ((start (marker-position (nth k markers)))
                       (end (marker-position herdrel-chat--transcript-end)))
+                  (when (and (>= (point) start) (< (point) end))
+                    (setq restore-point (cons start (- (point) start))))
                   (dolist (m (nthcdr k markers))
                     (set-marker m nil))
                   (setq markers (cl-subseq markers 0 k))
@@ -354,6 +357,14 @@ Items that already match the rendered prefix are left untouched."
                                                    herdrel-chat--transcript-end)))
                               (herdrel-chat--fold-marker-range
                                marker (marker-position end-marker))))))
+            ;; Keep point on the same option/text while a tail item is
+            ;; redrawn (for example after toggling a blocked checkbox).
+            (when restore-point
+              (goto-char
+               (min (+ (car restore-point) (cdr restore-point))
+                    (max (car restore-point)
+                         (1- (marker-position
+                              herdrel-chat--transcript-end))))))
             (setq-local herdrel-chat--rendered-items items)
             (setq-local herdrel-chat--item-markers markers)
             (setq-local herdrel-chat--render-options options)
