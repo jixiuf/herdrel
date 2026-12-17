@@ -825,16 +825,20 @@ delivered."
   (herdrel-chat-open-terminal address))
 
 ;;;###autoload
-(defun herdrel-chat-open-terminal (address)
+(defun herdrel-chat-open-terminal (address &optional backend)
   "Open or reuse the chat buffer for terminal ADDRESS.
-Return the chat buffer."
+Optional BACKEND selects a registered backend instead of matching the
+terminal record.  Return the chat buffer."
   (require 'herdrel-agent-backends)
   (herdrel-ensure-connected)
   (let ((record (car (herdrel-terminals :address address))))
     (unless record
       (user-error "Unknown terminal: %s" address))
-    (let* ((matched (herdrel-agent-backend-for-terminal record))
-           (session (herdrel-chat--session-for-terminal address record))
+    (let* ((matched (if backend
+                       (let ((spec (herdrel-agent-backend-get backend)))
+                         (and spec (cons backend spec)))
+                     (herdrel-agent-backend-for-terminal record)))
+           (session (herdrel-chat--session-for-terminal address record backend))
            (name (format "*herdrel-chat: %s*" address))
            (buffer (get-buffer-create name)))
       (unless matched

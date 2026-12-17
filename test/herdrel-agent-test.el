@@ -157,6 +157,22 @@
           (should (equal (plist-get args :on) "dev"))
           (should (equal (plist-get args :cwd) "/srv/app/")))))))
 
+(ert-deftest herdrel-agent-chat-session-accepts-explicit-backend ()
+  "An explicit backend creates a chat session without matching the record."
+  (herdrel-agent-test--with-fake-backend
+    (let ((record (list :address "t-explicit" :name "sh")))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-address-machine) (lambda (_address) nil))
+                ((symbol-function 'herdrel-terminal-cwd) (lambda (_record) nil))
+                ((symbol-function 'herdrel-chat--terminal-pid) (lambda (_record) nil))
+                ((symbol-function 'herdrel-chat--install-hooks) #'ignore))
+        (let ((session (herdrel-chat--session-for-terminal
+                        "t-explicit" record "fake")))
+          (should (equal (herdrel-chat--session-backend session) "fake"))
+          (should (eq (herdrel-chat--session-spec session)
+                      herdrel-agent-test--spec))
+          (remhash "t-explicit" herdrel-chat--session-table))))))
+
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
   "New-agent command opens chat without creating a Ghostel terminal buffer."
   (herdrel-agent-test--with-fake-backend
@@ -170,9 +186,9 @@
                    (setq args value)
                    (cons "t-chat" nil)))
                 ((symbol-function 'herdrel-chat-open-terminal)
-                 (lambda (address) (push address opened))))
+                 (lambda (address &optional backend) (push (list address backend) opened))))
         (herdrel-agent-new "fake")
-        (should (equal opened '("t-chat")))
+        (should (equal opened '(("t-chat" "fake"))))
         (should-not (plist-get args :attach))))))
 
 (ert-deftest herdrel-agent-new-retries-chat-after-terminal-event ()
@@ -189,7 +205,7 @@
                 ((symbol-function 'herdrel-create-terminal)
                  (lambda (&rest _args) (cons "t-race" nil)))
                 ((symbol-function 'herdrel-chat-open-terminal)
-                 (lambda (address)
+                 (lambda (address &optional _backend)
                    (setq attempts (1+ attempts))
                    (if (= attempts 1)
                        (user-error "Unknown terminal: %s" address)
@@ -208,7 +224,7 @@
                 ((symbol-function 'herdrel-create-terminal)
                  (lambda (&rest _args) (cons "t-fallback" nil)))
                 ((symbol-function 'herdrel-chat-open-terminal)
-                 (lambda (_address) (error "not ready")))
+                 (lambda (_address &optional _backend) (error "not ready")))
                 ((symbol-function 'herdrel-open-terminal)
                  (lambda (address) (push address opened))))
         (herdrel-agent-new "fake")
