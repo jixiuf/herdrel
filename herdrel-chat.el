@@ -245,7 +245,7 @@ FIRST-P is non-nil when ITEM is the first transcript item."
               (set-buffer-modified-p modified))))))))
 
 (defun herdrel-chat--maybe-auto-fold-turns (items)
-  "Fold turns older than the latest two after a new turn arrives."
+  "Fold ITEMS' turns older than the latest two after a new turn arrives."
   (when herdrel-chat-auto-fold-old-turns
     (let* ((starts (herdrel-chat--turn-start-indices items))
            (count (length starts))

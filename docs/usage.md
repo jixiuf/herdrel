@@ -69,6 +69,42 @@ to the launch directory, and stops if neither is available. Enter a new
 command or press **`RET`** for the default shell. The original process,
 history and pin stay with the original terminal.
 
+## New and resume agents
+
+Agent launch and resume dispatch through the registered backend, so the
+commands stay agent-neutral.
+
+- **`M-x herdrel-agent-new`** (`C-c h N`) asks for the agent backend,
+  machine, working directory and optional group, then starts the
+  backend's new-session command in a Core terminal.  With
+  `herdrel-agent-open-chat` enabled (the default), it opens the Org
+  chat view afterwards; set it to `nil` to keep the terminal view.
+- **`M-x herdrel-agent-resume`** (`C-c h O`) lists saved and live
+  sessions on the selected machine.  Choosing a live session opens its
+  existing terminal instead of launching a duplicate; choosing a saved
+  session launches the backend's resume command in that session's
+  directory and then opens chat.
+- **`M-x herdrel-agent-resume-last`** resumes the most recent session
+  for the current directory without opening the picker.
+
+For `fx`, saved sessions come from `fx sessions --all --json`, live
+terminal matching uses the reported pid, new sessions run `fx`, and
+resume runs `fx session resume <id>`.  Other agents plug into the same
+backend interface (`:list-sessions`, `:new-command`, `:resume-command`,
+`:resume-last-command`) without changing these commands.
+
+## fx chat in Org
+
+With an fx terminal open, **`M-x herdrel-chat-open`** (`C-c h T`) opens
+a read-only Org view of its transcript.  The input area at the bottom is
+editable; press `C-c C-c` to send.  Blocked questions render as Org
+checkboxes and support multiple selections or a free-text answer.  Tool
+headings show the command directly and start folded; a new turn
+auto-folds turns older than the latest two.  Set
+`herdrel-chat-show-tool-input` or `herdrel-chat-show-tool-output` to
+show tool inputs or outputs, and see
+[Architecture](architecture.md) for the backend contract.
+
 ## Send code and prompts
 
 Use `C-c h e` to send the selection or current line, or `C-c h C` to write a

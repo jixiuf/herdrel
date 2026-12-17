@@ -312,6 +312,43 @@ Each session plist has :id, :pid, :title, :state, :model,
 :workspace-root, :updated and :agents."
   (plist-get (herdrel-fx-parse-live-response out) :sessions))
 
+(defun herdrel-fx--saved-session (session)
+  "Convert saved-session JSON plist SESSION to a session plist, or nil."
+  (when (listp session)
+    (let ((id (herdrel-fx--str session :id)))
+      (when (and id (not (string-empty-p id)))
+        (let ((title (or (herdrel-fx--str session :title)
+                         (herdrel-fx--str session :preview)
+                         "")))
+          (list :id id
+                :title title
+                :preview (herdrel-fx--str session :preview)
+                :workspace-root (herdrel-fx--str session :workspace_root)
+                :origin-workspace-root (herdrel-fx--str session :origin_workspace_root)
+                :created (herdrel-fx--int session :created_at_ms)
+                :updated (herdrel-fx--int session :updated_at_ms)
+                :history-len (herdrel-fx--int session :history_len)
+                :language (herdrel-fx--str session :conversation_language)))))))
+
+(defun herdrel-fx-parse-saved-response (out)
+  "Parse `fx sessions --all --json' output OUT into a response plist.
+Return a plist with :ok t and saved sessions in :sessions, or nil when
+OUT is not a sessions object."
+  (let* ((obj (herdrel-fx--first-object out))
+         (kind (and (listp obj) (plist-get obj :kind)))
+         (sessions (and (listp obj) (plist-get obj :sessions))))
+    (when (and (listp obj)
+               (member kind '("sessions" "saved_sessions"))
+               (listp sessions))
+      (list :ok t
+            :sessions (delq nil (mapcar #'herdrel-fx--saved-session sessions))))))
+
+(defun herdrel-fx-parse-saved (out)
+  "Parse `fx sessions --all --json' output OUT into saved session plists.
+Each session plist has :id, :title, :workspace-root, :created,
+:updated, :history-len and related metadata."
+  (plist-get (herdrel-fx-parse-saved-response out) :sessions))
+
 (defun herdrel-fx--dir-related-p (dir other)
   "Return non-nil when normalized DIR and OTHER are equal or nested."
   (let ((a (herdrel-fx--normalize-dir dir))

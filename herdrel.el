@@ -32,6 +32,7 @@
 (require 'herdrel-ui)
 (require 'herdrel-chat)
 (require 'herdrel-chat-backends)
+(require 'herdrel-agent-commands)
 (require 'herdrel-extras)
 
 (provide 'herdrel)

@@ -23,6 +23,7 @@ Send file references or selected code to an agent, and review its changes in `di
 
 - **[Agent dashboard](docs/usage.md#monitor-and-jump-between-agents)** — View agents by priority, group or machine and jump to the next agent waiting for input.
 - **[Persistent sessions](docs/usage.md#lifecycle--design)** — Quit Emacs and reconnect later to the same running terminals.
+- **[Agent new and resume](docs/usage.md#new-and-resume-agents)** — Start or resume registered agent sessions, with live-terminal attach and fx Org chat.
 - **[Code and prompts](docs/context.md)** — Send file references or selected code to an agent, or collect snippets from several files in one draft.
 - **[Remote work](docs/usage.md#remote-machines-files--uploads)** — Launch remote terminals, upload files and edit them through TRAMP.
 - **[Emacs integration](docs/configuration.md#optional-minor-modes-off-by-default)** — Track agent activity in the mode line and get desktop notifications when an agent needs you.
@@ -104,6 +105,8 @@ in Core. Reattach with `C-c h l` and `RET`, or stop it with `M-x herdrel-kill`.
 | `C-c h ?` | `herdrel-menu` | Browse commands |
 | `C-c h l` | `herdrel-list` | List agents and shells |
 | `C-c h r` | `herdrel-run` | Start a terminal in Core |
+| `C-c h N` | `herdrel-agent-new` | Start a registered agent |
+| `C-c h O` | `herdrel-agent-resume` | Resume an agent session |
 | `C-c h A` | `herdrel-agents` | Monitor agents and their sub-agents |
 | `C-c h a` | `herdrel-next-attention` | Jump to an agent that needs you |
 | `C-c h s` | `herdrel-switch` | Switch terminals |

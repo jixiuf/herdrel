@@ -1,0 +1,263 @@
+;;; herdrel-agent-test.el --- Tests for agent new/resume commands -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'herdrel)
+(require 'json)
+
+(defun herdrel-agent-test--reply (code stdout &optional stderr)
+  "Build a fake machine.exec plist with CODE, STDOUT and STDERR."
+  (list :code code
+        :stdout (base64-encode-string
+                 (encode-coding-string (or stdout "") 'utf-8) t)
+        :stderr (base64-encode-string
+                 (encode-coding-string (or stderr "") 'utf-8) t)))
+
+(defconst herdrel-agent-test--dir
+  (file-name-directory (or load-file-name buffer-file-name default-directory))
+  "Directory holding chat test fixtures.")
+
+(defun herdrel-agent-test--fixture (name)
+  "Return fixture NAME from the chat fixtures directory."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name (concat "fixtures/" name)
+                                            herdrel-agent-test--dir))
+    (buffer-string)))
+
+(defconst herdrel-agent-test--spec
+  (list :label "Fake Agent"
+        :capabilities '(:new t :resume t :resume-last t :list-sessions t)
+        :new-command (lambda (_ctx opts)
+                       (list :line "fake-agent --new"
+                             :name (or (plist-get opts :name) "fake")))
+        :resume-command (lambda (_ctx session)
+                          (list :line
+                                (format "fake-agent --resume %s"
+                                        (plist-get session :id))))
+        :resume-last-command (lambda (_ctx)
+                               (list :line "fake-agent --resume last"))
+        :list-sessions (lambda (_ctx callback)
+                         (funcall callback
+                                  (list :ok t
+                                        :sessions
+                                        (list (list :id "s1" :title "First"
+                                                    :state "saved" :updated 10)
+                                              (list :id "s2" :title "Second"
+                                                    :state "live" :updated 20))))))
+  "Backend specification used by agent command tests.")
+
+(defmacro herdrel-agent-test--with-fake-backend (&rest body)
+  "Run BODY with `fake' registered in `herdrel-chat-backends'."
+  (declare (indent 0))
+  `(let ((herdrel-chat-backends
+          (cons (cons "fake" herdrel-agent-test--spec)
+                (cl-remove-if (lambda (entry) (equal (car entry) "fake"))
+                              herdrel-chat-backends))))
+     (ignore-errors (require 'herdrel-chat-backends))
+     ,@body))
+
+(ert-deftest herdrel-agent-new-launches-backend-command ()
+  "New-agent command delegates command construction and passes launch options."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-new" nil))))
+        (should (equal (herdrel-agent-new "fake" nil "/repo" "grp" "named" "task")
+                       "t-new"))
+        (let ((args (car calls)))
+          (should (equal (plist-get args :on) nil))
+          (should (equal (plist-get args :cwd) "/repo"))
+          (should (equal (plist-get args :line) "fake-agent --new"))
+          (should (equal (plist-get args :group) "grp"))
+          (should (equal (plist-get args :name) "named"))
+          (should (equal (plist-get args :task) "task")))))))
+
+(ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
+  "New-agent command opens chat after launch by default."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat t)
+          (opened nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest _args) (cons "t-chat" nil)))
+                ((symbol-function 'herdrel-chat-open-terminal)
+                 (lambda (address) (push address opened))))
+        (herdrel-agent-new "fake")
+        (should (equal opened '("t-chat")))))))
+
+(ert-deftest herdrel-agent-resume-launches-saved-session ()
+  "Resuming a saved session launches the backend resume command."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-resumed" nil))))
+        (should (equal (herdrel-agent-resume-session
+                        "fake"
+                        (list :id "s1" :machine "box" :cwd "/repo"
+                              :state "saved"))
+                       "t-resumed"))
+        (let ((args (car calls)))
+          (should (equal (plist-get args :on) "box"))
+          (should (equal (plist-get args :cwd) "/repo"))
+          (should (equal (plist-get args :line)
+                         "fake-agent --resume s1")))))))
+
+(ert-deftest herdrel-agent-resume-command-selects-latest-session ()
+  "The resume command lists sessions and launches the selected one."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil)
+          (selected nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt alist &rest _)
+                   (setq selected (car alist))
+                   (car selected)))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-picked" nil))))
+        (should (equal (herdrel-agent-resume "fake" nil) "t-picked"))
+        (should (string-match-p "s2" (car selected)))
+        (should (equal (plist-get (car calls) :line)
+                       "fake-agent --resume s2"))))))
+
+(ert-deftest herdrel-agent-resume-attaches-live-session ()
+  "Resuming a live session opens its existing terminal without launching."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (opened nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals)
+                 (lambda (&rest args)
+                   (when (equal (plist-get args :address) "t-live")
+                     (list (list :address "t-live" :state "live")))))
+                ((symbol-function 'herdrel-open-terminal)
+                 (lambda (address) (push address opened)))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest _args)
+                   (error "Should not launch a duplicate resume"))))
+        (should (equal (herdrel-agent-resume-session
+                        "fake"
+                        (list :id "s2" :state "live" :terminal "t-live"))
+                       "t-live"))
+        (should (equal opened '("t-live")))))))
+
+(ert-deftest herdrel-agent-resume-last-launches-command ()
+  "Resume-last uses the backend's resume-last command in the current directory."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-last" nil))))
+        (should (equal (herdrel-agent-resume-last "fake" nil "/repo")
+                       "t-last"))
+        (let ((args (car calls)))
+          (should (equal (plist-get args :line)
+                         "fake-agent --resume last"))
+          (should (equal (plist-get args :cwd) "/repo")))))))
+
+(ert-deftest herdrel-agent-missing-capability-errors ()
+  "Backends without a capability are rejected before launch."
+  (let ((herdrel-chat-backends
+         (cons (cons "chat-only" (list :capabilities '(:streaming t)))
+               herdrel-chat-backends)))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore))
+      (should-error (herdrel-agent-new "chat-only") :type 'user-error)
+      (should-error (herdrel-agent-resume-session
+                     "chat-only" (list :id "x"))
+                    :type 'user-error))))
+
+(ert-deftest herdrel-fx-saved-session-parser ()
+  "Parse saved fx sessions and expose generic metadata."
+  (let* ((response (herdrel-fx-parse-saved-response
+                    (herdrel-agent-test--fixture "fx-sessions.json")))
+         (sessions (plist-get response :sessions)))
+    (should (plist-get response :ok))
+    (should (= (length sessions) 2))
+    (should (equal (plist-get (nth 0 sessions) :id) "WW_3BCVrqX5w"))
+    (should (equal (plist-get (nth 0 sessions) :title) "Fix parser"))
+    (should (equal (plist-get (nth 0 sessions) :workspace-root) "/work/repo"))
+    (should (= (plist-get (nth 0 sessions) :updated) 3000))
+    (should (= (plist-get (nth 0 sessions) :history-len) 7))
+    (should (equal (plist-get (nth 1 sessions) :title) ""))
+    (should (equal (plist-get (nth 1 sessions) :preview) "Older preview"))))
+
+(ert-deftest herdrel-fx-merge-sessions-marks-live ()
+  "Merge live and saved fx sessions into generic records."
+  (let* ((saved (herdrel-fx-parse-saved
+                 (herdrel-agent-test--fixture "fx-sessions.json")))
+         (live (herdrel-fx-parse-live
+                (herdrel-agent-test--fixture "fx-live.json"))))
+    (cl-letf (((symbol-function 'herdrel-chat-fx--terminal-for-pid)
+               (lambda (_machine pid)
+                 (and (eql pid 3469) "t-fx"))))
+      (let ((merged (herdrel-chat-fx--merge-sessions "box" saved live)))
+        (should (= (length merged) 2))
+        (let ((current (car merged))
+              (older (nth 1 merged)))
+          (should (equal (plist-get current :id) "WW_3BCVrqX5w"))
+          (should (equal (plist-get current :backend) "fx"))
+          (should (equal (plist-get current :machine) "box"))
+          (should (equal (plist-get current :state) "live"))
+          (should (plist-get current :live))
+          (should (equal (plist-get current :terminal) "t-fx"))
+          (should (equal (plist-get older :id) "oldSession9"))
+          (should (equal (plist-get older :state) "saved"))
+          (should-not (plist-get older :live)))))))
+
+(ert-deftest herdrel-fx-list-sessions-runs-live-and-saved ()
+  "fx session listing queries live and saved sessions and merges them."
+  (let ((commands nil)
+        (result nil))
+    (cl-letf (((symbol-function 'herdrel-chat-backend-exec-login)
+               (lambda (_ctx command callback &rest _)
+                 (push command commands)
+                 (funcall callback
+                          (list
+                           :code 0
+                           :stdout (if (string-match-p "--live" command)
+                                       (herdrel-agent-test--fixture "fx-live.json")
+                                     (herdrel-agent-test--fixture "fx-sessions.json"))
+                           :stderr "")))))
+      (herdrel-chat-fx--list-sessions
+       (list :machine "box")
+       (lambda (value) (setq result value)))
+      (should (plist-get result :ok))
+      (should (= (length (plist-get result :sessions)) 2))
+      (should (equal (nreverse commands)
+                     '("fx sessions --live --all --json"
+                       "fx sessions --all --json --limit 100"))))))
+
+(ert-deftest herdrel-fx-launch-commands ()
+  "fx backend builds new, resume and resume-last command plists."
+  (should (equal (plist-get (herdrel-chat-fx--new-command nil nil) :line)
+                 "fx"))
+  (should (equal (plist-get (herdrel-chat-fx--resume-command
+                             nil (list :id "abc_123-X"))
+                            :line)
+                 "fx session resume 'abc_123-X'"))
+  (should (equal (plist-get (herdrel-chat-fx--resume-last-command nil)
+                            :line)
+                 "fx session resume last"))
+  (should-error (herdrel-chat-fx--resume-command
+                 nil (list :id "bad;rm -rf /"))
+                :type 'user-error))
+
+(provide 'herdrel-agent-test)
+;;; herdrel-agent-test.el ends here

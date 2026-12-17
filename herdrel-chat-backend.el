@@ -23,16 +23,25 @@
   :group 'herdrel)
 
 (defvar herdrel-chat-backends nil
-  "Alist of (NAME . SPEC) chat backends.
+  "Alist of (NAME . SPEC) agent backends.
 SPEC is a plist with :match, :fetch, optional :live,
-:on-core-event, :send, :keys, :prompt, :answer, :open, :close and
+:on-core-event, :send, :keys, :prompt, :answer, :open, :close,
+:list-sessions, :new-command, :resume-command, :resume-last-command and
 :capabilities functions/values.  :open and :close receive CTX when a
 session is opened or released.  :send receives (CTX TEXT ON-SUCCESS
 ON-ERROR ON-TIMEOUT); :keys receives (CTX KEYS ON-SUCCESS ON-ERROR
 ON-TIMEOUT).  :prompt receives (CTX RECORD) and returns a structured
 blocked prompt plist or nil.  :answer receives (CTX ANSWER ON-SUCCESS
 ON-ERROR ON-TIMEOUT), where ANSWER has :prompt, :selected numbers and
-:text.")
+:text.  :list-sessions receives (CTX CALLBACK) and calls CALLBACK
+with a plist (:ok t :sessions SESSIONS) or (:error TEXT); each session plist has
+:backend, :id, :title, :machine, :cwd, :updated, :state (`saved' or
+`live'), :live, optional :pid and :terminal, and an opaque :ref.
+:new-command receives (CTX OPTS), :resume-command receives (CTX SESSION)
+and :resume-last-command receives (CTX), each returning a command plist
+with :line or :argv (and optional :name, :cwd or :machine).
+Declare :new, :resume, :resume-last and :list-sessions in
+:capabilities when provided.")
 
 (defun herdrel-chat-backend-register (name spec)
   "Register chat backend NAME with SPEC.
@@ -54,8 +63,12 @@ Return nil when no registered backend recognizes RECORD."
    herdrel-chat-backends))
 
 (defun herdrel-chat-backend-capability-p (spec capability)
-  "Return non-nil when backend SPEC declares CAPABILITY."
-  (plist-get (plist-get spec :capabilities) capability))
+  "Return non-nil when backend SPEC declares CAPABILITY.
+CAPABILITY may be a keyword such as :new or a symbol such as `new'."
+  (let ((key (if (keywordp capability)
+                 capability
+               (intern (format ":%s" capability)))))
+    (plist-get (plist-get spec :capabilities) key)))
 
 (defun herdrel-chat-backend-shell-quote (text)
   "Quote TEXT for a POSIX shell."
@@ -71,6 +84,47 @@ CWD may be nil or empty to keep Core's working directory."
     (list "sh" "-c"
           "exec \"${SHELL:-/bin/sh}\" -lc \"$1\" </dev/null"
           "sh" line)))
+
+(defun herdrel-chat-backend-new-command (spec ctx opts)
+  "Return the launch command plist for backend SPEC with context CTX.
+OPTS is a plist of launch options passed to the backend."
+  (let ((fn (plist-get spec :new-command)))
+    (unless (functionp fn)
+      (user-error "Agent backend does not support starting new sessions"))
+    (herdrel-chat-backend--validate-command (funcall fn ctx opts))))
+
+(defun herdrel-chat-backend-resume-command (spec ctx session)
+  "Return the resume command plist for backend SPEC, CTX and SESSION."
+  (let ((fn (plist-get spec :resume-command)))
+    (unless (functionp fn)
+      (user-error "Agent backend does not support resuming sessions"))
+    (herdrel-chat-backend--validate-command (funcall fn ctx session))))
+
+(defun herdrel-chat-backend-resume-last-command (spec ctx)
+  "Return the resume-last command plist for backend SPEC and CTX."
+  (let ((fn (plist-get spec :resume-last-command)))
+    (unless (functionp fn)
+      (user-error "Agent backend does not support resuming the last session"))
+    (herdrel-chat-backend--validate-command (funcall fn ctx))))
+
+(defun herdrel-chat-backend--validate-command (command)
+  "Validate backend COMMAND plist and return it."
+  (unless (and (listp command)
+               (let ((argv (plist-get command :argv))
+                     (line (plist-get command :line)))
+                 (or (and (or (vectorp argv) (listp argv))
+                          (> (length argv) 0)
+                          (cl-every #'stringp argv))
+                     (and (stringp line) (not (string-empty-p line))))))
+    (error "Backend returned an invalid command plist: %S" command))
+  command)
+
+(defun herdrel-chat-backend-list-sessions (spec ctx callback)
+  "List resumable sessions for backend SPEC and CTX via CALLBACK."
+  (let ((fn (plist-get spec :list-sessions)))
+    (unless (functionp fn)
+      (user-error "Agent backend does not support listing sessions"))
+    (funcall fn ctx callback)))
 
 (defun herdrel-chat-backend-decode (value)
   "Decode base64 string VALUE as UTF-8 text, or return nil."

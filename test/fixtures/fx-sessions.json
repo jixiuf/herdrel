@@ -1,0 +1,27 @@
+{
+  "kind": "sessions",
+  "count": 2,
+  "sessions": [
+    {
+      "id": "WW_3BCVrqX5w",
+      "title": "Fix parser",
+      "preview": "preview text",
+      "workspace_root": "/work/repo",
+      "origin_workspace_root": "/work/repo",
+      "created_at_ms": 1000,
+      "updated_at_ms": 3000,
+      "history_len": 7,
+      "conversation_language": "en"
+    },
+    {
+      "id": "oldSession9",
+      "title": "",
+      "preview": "Older preview",
+      "workspace_root": "/work/other",
+      "origin_workspace_root": "/work/other",
+      "created_at_ms": 500,
+      "updated_at_ms": 1500,
+      "history_len": 2
+    }
+  ]
+}
