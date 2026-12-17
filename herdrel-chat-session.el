@@ -15,7 +15,7 @@
 (require 'subr-x)
 (require 'herdrel-core)
 (require 'herdrel-commands)
-(require 'herdrel-chat-backend)
+(require 'herdrel-agent-backend)
 
 (declare-function herdrel-chat--view-update "herdrel-chat" (buffer session))
 (declare-function herdrel-chat--restore-send-input "herdrel-chat" (session text))
@@ -574,7 +574,7 @@ LIVE-P non-nil means the failing callback was a live poll."
     (herdrel-chat--session-refresh session herdrel-chat-completion-verify-delay))
    ((and (herdrel-chat--session-active-state-p session)
          (functionp (plist-get (herdrel-chat--session-spec session) :live))
-         (herdrel-chat-backend-capability-p
+         (herdrel-agent-backend-capability-p
           (herdrel-chat--session-spec session) :live-poll))
     (herdrel-chat--session-schedule-live session 0.15))
    (t
@@ -603,7 +603,7 @@ UNCHANGED non-nil means the last poll produced no new items."
   (when (and (herdrel-chat--session-live-p session)
              (herdrel-chat--session-active-state-p session)
              (functionp (plist-get (herdrel-chat--session-spec session) :live))
-             (herdrel-chat-backend-capability-p
+             (herdrel-agent-backend-capability-p
               (herdrel-chat--session-spec session) :live-poll))
     (setf (herdrel-chat--session-poll-timer session)
           (run-at-time (max 0.05 delay) nil
@@ -759,7 +759,7 @@ session generation while it was in flight."
 (defun herdrel-chat--session-for-terminal (address record)
   "Return or create the chat session for terminal RECORD at ADDRESS."
   (or (gethash address herdrel-chat--session-table)
-      (let* ((matched (herdrel-chat-backend-for-terminal record))
+      (let* ((matched (herdrel-agent-backend-for-terminal record))
              (backend (car matched))
              (spec (cdr matched)))
         (unless matched
@@ -808,7 +808,7 @@ ON-TIMEOUT takes no arguments."
          (ctx (herdrel-chat--session-ctx session)))
     (if (functionp send)
         (funcall send ctx text on-success on-error on-timeout)
-      (herdrel-chat-backend-send-text-async
+      (herdrel-agent-backend-send-text-async
        ctx text on-success on-error on-timeout
        (herdrel-chat--core-blocked-p session)))))
 

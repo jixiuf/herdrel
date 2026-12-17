@@ -51,13 +51,13 @@
   "Backend specification used by agent command tests.")
 
 (defmacro herdrel-agent-test--with-fake-backend (&rest body)
-  "Run BODY with `fake' registered in `herdrel-chat-backends'."
+  "Run BODY with `fake' registered in `herdrel-agent-backends'."
   (declare (indent 0))
-  `(let ((herdrel-chat-backends
+  `(let ((herdrel-agent-backends
           (cons (cons "fake" herdrel-agent-test--spec)
                 (cl-remove-if (lambda (entry) (equal (car entry) "fake"))
-                              herdrel-chat-backends))))
-     (ignore-errors (require 'herdrel-chat-backends))
+                              herdrel-agent-backends))))
+     (ignore-errors (require 'herdrel-agent-backends))
      ,@body))
 
 (ert-deftest herdrel-agent-new-launches-backend-command ()
@@ -174,9 +174,9 @@
 
 (ert-deftest herdrel-agent-missing-capability-errors ()
   "Backends without a capability are rejected before launch."
-  (let ((herdrel-chat-backends
+  (let ((herdrel-agent-backends
          (cons (cons "chat-only" (list :capabilities nil))
-               herdrel-chat-backends)))
+               herdrel-agent-backends)))
     (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore))
       (should-error (herdrel-agent-new "chat-only") :type 'user-error)
       (should-error (herdrel-agent-resume-session
@@ -206,10 +206,10 @@
                  :sessions))
          (live (herdrel-fx-parse-live
                 (herdrel-agent-test--fixture "fx-live.json"))))
-    (cl-letf (((symbol-function 'herdrel-chat-fx--terminal-for-pid)
+    (cl-letf (((symbol-function 'herdrel-agent-fx--terminal-for-pid)
                (lambda (_machine pid)
                  (and (eql pid 3469) "t-fx"))))
-      (let ((merged (herdrel-chat-fx--merge-sessions "box" saved live)))
+      (let ((merged (herdrel-agent-fx--merge-sessions "box" saved live)))
         (should (= (length merged) 2))
         (let ((current (car merged))
               (older (nth 1 merged)))
@@ -227,7 +227,7 @@
   "fx session listing queries live and saved sessions and merges them."
   (let ((commands nil)
         (result nil))
-    (cl-letf (((symbol-function 'herdrel-chat-backend-exec-login)
+    (cl-letf (((symbol-function 'herdrel-agent-backend-exec-login)
                (lambda (_ctx command callback &rest _)
                  (push command commands)
                  (funcall callback
@@ -237,7 +237,7 @@
                                        (herdrel-agent-test--fixture "fx-live.json")
                                      (herdrel-agent-test--fixture "fx-sessions.json"))
                            :stderr "")))))
-      (herdrel-chat-fx--list-sessions
+      (herdrel-agent-fx--list-sessions
        (list :machine "box")
        (lambda (value) (setq result value)))
       (should (plist-get result :ok))
@@ -248,16 +248,16 @@
 
 (ert-deftest herdrel-fx-launch-commands ()
   "fx backend builds new, resume and resume-last command plists."
-  (should (equal (plist-get (herdrel-chat-fx--new-command nil nil) :line)
+  (should (equal (plist-get (herdrel-agent-fx--new-command nil nil) :line)
                  "fx"))
-  (should (equal (plist-get (herdrel-chat-fx--resume-command
+  (should (equal (plist-get (herdrel-agent-fx--resume-command
                              nil (list :id "abc_123-X"))
                             :line)
                  "fx session resume 'abc_123-X'"))
-  (should (equal (plist-get (herdrel-chat-fx--resume-last-command nil)
+  (should (equal (plist-get (herdrel-agent-fx--resume-last-command nil)
                             :line)
                  "fx session resume last"))
-  (should-error (herdrel-chat-fx--resume-command
+  (should-error (herdrel-agent-fx--resume-command
                  nil (list :id "bad;rm -rf /"))
                 :type 'user-error))
 

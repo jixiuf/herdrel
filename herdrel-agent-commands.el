@@ -16,7 +16,7 @@
 (require 'subr-x)
 (require 'herdrel-core)
 (require 'herdrel-commands)
-(require 'herdrel-chat-backend)
+(require 'herdrel-agent-backend)
 
 (declare-function herdrel-chat-open-terminal "herdrel-chat" (address))
 
@@ -28,12 +28,12 @@ Set this to nil to keep the terminal view instead."
 
 (defun herdrel-agent--backends (capability)
   "Return registered backends declaring CAPABILITY."
-  (require 'herdrel-chat-backends)
+  (require 'herdrel-agent-backends)
   (cl-remove-if-not
    (lambda (entry)
      (and (consp entry)
-          (herdrel-chat-backend-capability-p (cdr entry) capability)))
-   herdrel-chat-backends))
+          (herdrel-agent-backend-capability-p (cdr entry) capability)))
+   herdrel-agent-backends))
 
 (defun herdrel-agent-read-backend (capability)
   "Read an agent backend supporting CAPABILITY."
@@ -54,11 +54,11 @@ Set this to nil to keep the terminal view instead."
 
 (defun herdrel-agent--backend-spec (backend capability)
   "Return backend spec for BACKEND after checking CAPABILITY."
-  (require 'herdrel-chat-backends)
-  (let ((spec (and (stringp backend) (herdrel-chat-backend-get backend))))
+  (require 'herdrel-agent-backends)
+  (let ((spec (and (stringp backend) (herdrel-agent-backend-get backend))))
     (unless spec
       (user-error "Unknown agent backend: %S" backend))
-    (unless (herdrel-chat-backend-capability-p spec capability)
+    (unless (herdrel-agent-backend-capability-p spec capability)
       (user-error "Agent backend %s does not support %s" backend capability))
     spec))
 
@@ -124,7 +124,7 @@ Return the new Core terminal address."
   (herdrel-ensure-connected)
   (let* ((spec (herdrel-agent--backend-spec backend 'new))
          (ctx (list :backend backend :machine machine :cwd cwd))
-         (command (herdrel-chat-backend-new-command
+         (command (herdrel-agent-backend-new-command
                    spec ctx (list :name name :group group :task task)))
          (address (herdrel-agent--launch command machine cwd group name task)))
     (herdrel-agent--maybe-open-chat address)
@@ -146,7 +146,7 @@ of starting a duplicate resume process."
       (let* ((machine (plist-get session :machine))
              (cwd (plist-get session :cwd))
              (ctx (list :backend backend :machine machine :cwd cwd))
-             (command (herdrel-chat-backend-resume-command
+             (command (herdrel-agent-backend-resume-command
                        spec ctx session))
              (address (herdrel-agent--launch
                        command machine cwd nil nil nil)))
@@ -185,7 +185,7 @@ when the timeout expires."
   (let ((done nil)
         (result nil)
         (deadline (+ (float-time) herdrel-agent-session-list-timeout)))
-    (herdrel-chat-backend-list-sessions
+    (herdrel-agent-backend-list-sessions
      spec ctx
      (lambda (value)
        (unless done
@@ -250,7 +250,7 @@ Return the new or attached Core terminal address."
   (let* ((spec (herdrel-agent--backend-spec backend 'resume-last))
          (cwd (or cwd (herdrel-current-directory)))
          (ctx (list :backend backend :machine machine :cwd cwd))
-         (command (herdrel-chat-backend-resume-last-command spec ctx))
+         (command (herdrel-agent-backend-resume-last-command spec ctx))
          (address (herdrel-agent--launch command machine cwd nil nil nil)))
     (herdrel-agent--maybe-open-chat address)
     address))

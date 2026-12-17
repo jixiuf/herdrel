@@ -948,13 +948,13 @@
 
 (ert-deftest herdrel-chat-shell-command-quoting ()
   "Quote paths for the login shell wrapper."
-  (should (equal (herdrel-chat-backend-shell-quote "/a b/it's")
+  (should (equal (herdrel-agent-backend-shell-quote "/a b/it's")
                  "'/a b/it'\\''s'"))
-  (should (equal (herdrel-chat-backend-login-argv "/work" "fx sessions")
+  (should (equal (herdrel-agent-backend-login-argv "/work" "fx sessions")
                  (list "sh" "-c"
                        "exec \"${SHELL:-/bin/sh}\" -lc \"$1\" </dev/null"
                        "sh" "cd '/work' && fx sessions")))
-  (should (equal (car (last (herdrel-chat-backend-login-argv
+  (should (equal (car (last (herdrel-agent-backend-login-argv
                              nil "fx sessions")))
                  "fx sessions")))
 
@@ -1121,14 +1121,14 @@
       (remhash "t7" herdrel-chat--session-table)
       (kill-buffer buffer))))
 
-(ert-deftest herdrel-chat-backend-open-close-lifecycle ()
+(ert-deftest herdrel-agent-backend-open-close-lifecycle ()
   "Backend :open and :close receive the session context around its lifetime."
   (let* ((address "t-lifecycle")
          (record (list :address address :state "live"
                        :foreground (list :name "fake-agent" :cwd "/fake" :pid 42)))
          (events nil)
          (buffer-name (format "*herdrel-chat: %s*" address))
-         (old-backends herdrel-chat-backends)
+         (old-backends herdrel-agent-backends)
          (herdrel--conn 'fake))
     (let ((spec (list
                  :match (lambda (rec) (equal (plist-get rec :address) address))
@@ -1139,7 +1139,7 @@
                                            events))
                  :close (lambda (ctx) (push (list :close (plist-get ctx :address))
                                             events)))))
-      (herdrel-chat-backend-register "lifecycle-agent" spec)
+      (herdrel-agent-backend-register "lifecycle-agent" spec)
       (unwind-protect
           (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
                     ((symbol-function 'herdrel-terminals)
@@ -1151,7 +1151,7 @@
               (should (equal (nreverse events)
                              '((:open "t-lifecycle")
                                (:close "t-lifecycle"))))))
-        (setq herdrel-chat-backends old-backends)
+        (setq herdrel-agent-backends old-backends)
         (remhash address herdrel-chat--session-table)
         (when (get-buffer buffer-name)
           (kill-buffer buffer-name))))))
@@ -1166,7 +1166,7 @@
          (record '(:address "t9" :state "live"
                    :foreground (:name "fake-agent" :cwd "/fake" :pid 42)))
          (herdrel--state 'fake-core-state)
-         (old-backends herdrel-chat-backends))
+         (old-backends herdrel-agent-backends))
     (let ((spec (list
                  :match (lambda (rec) (equal (plist-get rec :address) "t9"))
                  :fetch (lambda (_ctx cb)
@@ -1190,7 +1190,7 @@
                                   (when (equal (plist-get event :type) "status")
                                     (list :refresh t)))
                  :capabilities '(:live-poll t))))
-      (herdrel-chat-backend-register "fake-agent" spec)
+      (herdrel-agent-backend-register "fake-agent" spec)
       (unwind-protect
           (progn
             (let ((session (herdrel-chat--session-for-terminal "t9" record)))
@@ -1230,7 +1230,7 @@
               (should-not (herdrel-chat--session-poll-timer session))
               (should (= fetch-calls 3))
               (should (string-match-p "streaming" (herdrel-chat-test--text buffer)))))
-        (setq herdrel-chat-backends old-backends)
+        (setq herdrel-agent-backends old-backends)
         (remhash "t9" herdrel-chat--session-table)
         (when (buffer-live-p buffer) (kill-buffer buffer))))))
 
@@ -1459,7 +1459,7 @@
          (session (let ((s (herdrel-chat-test--make-session
                             address :session-id "s1" :state "idle" :items items)))
                     (setf (herdrel-chat--session-spec s)
-                          (herdrel-chat-backend-get "fx")
+                          (herdrel-agent-backend-get "fx")
                           (herdrel-chat--session-backend s) "fx")
                     s))
          (herdrel--state state)
