@@ -786,6 +786,30 @@
            (with-current-buffer chat herdrel-chat--session))
           (kill-buffer chat))))))
 
+(ert-deftest herdrel-chat-ctrl-c-dispatches-by-context ()
+  "C-c C-c toggles on choice lines and sends otherwise."
+  (let ((toggled nil)
+        (sent nil))
+    (cl-letf (((symbol-function 'herdrel-chat-toggle-choice)
+               (lambda (number) (setq toggled number)))
+              ((symbol-function 'herdrel-chat-send)
+               (lambda () (setq sent t))))
+      (with-temp-buffer
+        (herdrel-chat-mode)
+        (insert "- [ ] [1] staging\n")
+        (goto-char (point-min))
+        (herdrel-chat-ctrl-c-ctrl-c)
+        (should (eql toggled 1))
+        (should-not sent))
+      (with-temp-buffer
+        (herdrel-chat-mode)
+        (herdrel-chat--view-init (current-buffer))
+        (goto-char (marker-position herdrel-chat--input-start))
+        (should (eq (key-binding (kbd "C-c C-c"))
+                    #'herdrel-chat-ctrl-c-ctrl-c))
+        (herdrel-chat-ctrl-c-ctrl-c)
+        (should sent)))))
+
 (ert-deftest herdrel-chat-space-input-fallback ()
   "SPC in the editable input area still inserts a space."
   (let ((buffer (generate-new-buffer " *herdrel-chat-space*")))
@@ -963,7 +987,7 @@
           (should-not (herdrel-chat--session-sending session))
           ;; Keys are inherited normally in the editable input area.
           (should (eq (lookup-key herdrel-chat-mode-map (kbd "C-c C-c"))
-                      #'herdrel-chat-send))
+                      #'herdrel-chat-ctrl-c-ctrl-c))
           (should (eq (lookup-key herdrel-chat-mode-map
                                   [remap revert-buffer])
                       #'herdrel-chat-refresh))
@@ -1342,7 +1366,8 @@
             (goto-char (match-beginning 0))
             (should (eq (key-binding (kbd "SPC"))
                         #'herdrel-chat-toggle-choice-at-point))
-            (should (eq (key-binding (kbd "C-c C-c")) #'herdrel-chat-send))
+            (should (eq (key-binding (kbd "C-c C-c"))
+                        #'herdrel-chat-ctrl-c-ctrl-c))
             (call-interactively (key-binding (kbd "SPC")))
             (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
                                     (buffer-string)))
@@ -1351,6 +1376,16 @@
             (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
                                     (buffer-string)))
             (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+            ;; C-c C-c toggles on a choice line instead of sending.
+            (call-interactively (key-binding (kbd "C-c C-c")))
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should-not (herdrel-chat--session-sending session))
+            (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+            (call-interactively (key-binding (kbd "C-c C-c")))
+            (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
+                                    (buffer-string)))
+            (should-not (herdrel-chat--session-sending session))
             ;; A buffer rendered before the choice keymap property existed
             ;; still toggles with SPC through the mode keymap's fallback.
             (let ((line-start (line-beginning-position))

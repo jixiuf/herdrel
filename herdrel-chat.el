@@ -211,9 +211,9 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
                     'keymap herdrel-chat-choice-keymap))))
          (when options
            (insert (if multi
-                       "\nToggle any choices with mouse, RET or SPC, or type a free-text answer below. "
-                     "\nToggle one choice with mouse, RET or SPC. ")
-                   "Press C-c C-c to send.\n"))
+                       "\nToggle any choices with mouse, RET, SPC or C-c C-c, or type a free-text answer below. "
+                     "\nToggle one choice with mouse, RET, SPC or C-c C-c. ")
+                   "Press C-c C-c in the input area to send.\n"))
          (insert "\n")))
       ('notice
        (insert (format "- Note: %s\n\n"
@@ -426,6 +426,15 @@ before the property was attached."
      (t
       (user-error "Move point to a checkbox line")))))
 
+(defun herdrel-chat-ctrl-c-ctrl-c ()
+  "Run the C-c C-c context action for a chat buffer.
+On a blocked choice line, toggle that choice like `herdrel-chat-space';
+otherwise send the current input with `herdrel-chat-send'."
+  (interactive)
+  (if (herdrel-chat--choice-number-at-point)
+      (herdrel-chat-space)
+    (herdrel-chat-send)))
+
 (defun herdrel-chat-toggle-choice-mouse (event)
   "Toggle the blocked-prompt choice clicked by mouse EVENT."
   (interactive "e")
@@ -597,7 +606,7 @@ kill ring and return nil."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map org-mode-map)
     (define-key map (kbd "SPC") #'herdrel-chat-space)
-    (define-key map (kbd "C-c C-c") #'herdrel-chat-send)
+    (define-key map (kbd "C-c C-c") #'herdrel-chat-ctrl-c-ctrl-c)
     (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
     (define-key map [remap revert-buffer] #'herdrel-chat-refresh)
     map)
