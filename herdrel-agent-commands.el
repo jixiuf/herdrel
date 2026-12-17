@@ -1,0 +1,231 @@
+;;; herdrel-agent-commands.el --- Agent new/resume commands -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Backend-neutral commands for starting and resuming coding-agent
+;; sessions through Herdr Core.  Agent-specific command construction
+;; and session discovery live in registered backends; this layer only
+;; prompts, sorts sessions and launches terminals.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'herdrel-core)
+(require 'herdrel-commands)
+(require 'herdrel-chat-backend)
+
+(declare-function herdrel-chat-open-terminal "herdrel-chat" (address))
+
+(defcustom herdrel-agent-open-chat t
+  "When non-nil, open the Org chat view after starting or resuming an agent.
+Set this to nil to keep the terminal view instead."
+  :type 'boolean
+  :group 'herdrel)
+
+(defun herdrel-agent--backends (capability)
+  "Return registered backends declaring CAPABILITY."
+  (require 'herdrel-chat-backends)
+  (cl-remove-if-not
+   (lambda (entry)
+     (and (consp entry)
+          (herdrel-chat-backend-capability-p (cdr entry) capability)))
+   herdrel-chat-backends))
+
+(defun herdrel-agent-read-backend (capability)
+  "Read an agent backend supporting CAPABILITY."
+  (let ((entries (herdrel-agent--backends capability)))
+    (unless entries
+      (user-error "No agent backend supports %s" capability))
+    (if (null (cdr entries))
+        (caar entries)
+      (let* ((alist (mapcar
+                     (lambda (entry)
+                       (let ((spec (cdr entry)))
+                         (cons (or (plist-get spec :label) (car entry))
+                               (car entry))))
+                     entries))
+             (label (completing-read
+                     (format "Agent for %s: " capability) alist nil t)))
+        (cdr (assoc label alist))))))
+
+(defun herdrel-agent--backend-spec (backend capability)
+  "Return backend spec for BACKEND after checking CAPABILITY."
+  (require 'herdrel-chat-backends)
+  (let ((spec (and (stringp backend) (herdrel-chat-backend-get backend))))
+    (unless spec
+      (user-error "Unknown agent backend: %S" backend))
+    (unless (herdrel-chat-backend-capability-p spec capability)
+      (user-error "Agent backend %s does not support %s" backend capability))
+    spec))
+
+(defun herdrel-agent--read-new-args ()
+  "Read arguments for `herdrel-agent-new'."
+  (herdrel-ensure-connected)
+  (let* ((backend (herdrel-agent-read-backend 'new))
+         (machine (if current-prefix-arg
+                      (herdrel-read-machine)
+                    (herdrel--run-machine)))
+         (cwd (herdrel-read-directory machine))
+         (group (herdrel--nonempty (herdrel-read-group))))
+    (list backend machine cwd group nil)))
+
+(defun herdrel-agent--launch (command machine cwd group name task)
+  "Launch COMMAND for an agent on MACHINE in CWD with GROUP, NAME and TASK.
+COMMAND is a validated backend command plist.  Return the new Core
+terminal address."
+  (let* ((argv (plist-get command :argv))
+         (line (plist-get command :line))
+         (cwd (or (plist-get command :cwd) cwd))
+         (machine (or (plist-get command :machine) machine))
+         (name (or name (plist-get command :name)))
+         (result
+          (if argv
+              (herdrel-create-terminal :on machine :cwd cwd
+                                       :argv (vconcat argv)
+                                       :name name :group group :task task)
+            (herdrel-create-terminal :on machine :cwd cwd
+                                     :line line
+                                     :name name :group group :task task))))
+    (car result)))
+
+(defun herdrel-agent--maybe-open-chat (address)
+  "Open the chat view for ADDRESS when `herdrel-agent-open-chat' is non-nil.
+A terminal view stays available when the backend cannot attach a chat."
+  (when (and herdrel-agent-open-chat (stringp address))
+    (condition-case err
+        (herdrel-chat-open-terminal address)
+      (error
+       (message "herdrel: opened terminal %s; chat view unavailable: %s"
+                address (error-message-string err))))))
+
+(defun herdrel-agent--open-terminal (address)
+  "Open ADDRESS as chat when enabled, otherwise as a terminal."
+  (if herdrel-agent-open-chat
+      (condition-case err
+          (herdrel-chat-open-terminal address)
+        (error
+         (message "herdrel: chat view unavailable for %s: %s"
+                  address (error-message-string err))
+         (herdrel-open-terminal address)))
+    (herdrel-open-terminal address)))
+
+;;;###autoload
+(defun herdrel-agent-new (backend &optional machine cwd group name task)
+  "Start a new agent session using BACKEND.
+MACHINE nil means local execution; CWD nil uses Core's default
+directory.  GROUP is an optional logical group, NAME an optional
+terminal name, and TASK an optional initial message sent after launch.
+Return the new Core terminal address."
+  (interactive (herdrel-agent--read-new-args))
+  (herdrel-ensure-connected)
+  (let* ((spec (herdrel-agent--backend-spec backend 'new))
+         (ctx (list :backend backend :machine machine :cwd cwd))
+         (command (herdrel-chat-backend-new-command
+                   spec ctx (list :name name :group group :task task)))
+         (address (herdrel-agent--launch command machine cwd group name task)))
+    (herdrel-agent--maybe-open-chat address)
+    address))
+
+;;;###autoload
+(defun herdrel-agent-resume-session (backend session)
+  "Resume backend SESSION with BACKEND and return its Core terminal address.
+When a live terminal is already attached to SESSION, open it instead
+of starting a duplicate resume process."
+  (herdrel-ensure-connected)
+  (let* ((spec (herdrel-agent--backend-spec backend 'resume))
+         (terminal (plist-get session :terminal)))
+    (if (and (stringp terminal)
+             (herdrel-terminals :address terminal :live t))
+        (progn
+          (herdrel-agent--open-terminal terminal)
+          terminal)
+      (let* ((machine (plist-get session :machine))
+             (cwd (plist-get session :cwd))
+             (ctx (list :backend backend :machine machine :cwd cwd))
+             (command (herdrel-chat-backend-resume-command
+                       spec ctx session))
+             (address (herdrel-agent--launch
+                       command machine cwd nil nil nil)))
+        (herdrel-agent--maybe-open-chat address)
+        address))))
+
+(defun herdrel-agent--sorted-sessions (sessions)
+  "Return SESSIONS sorted by most recently updated first."
+  (sort (copy-sequence sessions)
+        (lambda (a b)
+          (> (or (plist-get a :updated) 0)
+             (or (plist-get b :updated) 0)))))
+
+(defun herdrel-agent--session-completions (sessions)
+  "Return a completion alist for generic SESSIONS."
+  (mapcar
+   (lambda (session)
+     (let* ((id (or (plist-get session :id) ""))
+            (title (or (plist-get session :title) ""))
+            (cwd (or (plist-get session :cwd) ""))
+            (state (or (plist-get session :state) ""))
+            (label (format "%s  %s  [%s] %s"
+                           id title state cwd)))
+       (cons label session)))
+   sessions))
+
+(defun herdrel-agent--read-resume-args ()
+  "Read arguments for `herdrel-agent-resume'."
+  (herdrel-ensure-connected)
+  (list (herdrel-agent-read-backend 'resume)
+        (if current-prefix-arg
+            (herdrel-read-machine)
+          (herdrel--run-machine))))
+
+;;;###autoload
+(defun herdrel-agent-resume (backend machine)
+  "List resumable sessions for BACKEND on MACHINE and resume one."
+  (interactive (herdrel-agent--read-resume-args))
+  (herdrel-ensure-connected)
+  (let* ((spec (herdrel-agent--backend-spec backend 'resume))
+         (ctx (list :backend backend :machine machine)))
+    (herdrel-chat-backend-list-sessions
+     spec ctx
+     (lambda (result)
+       (let ((error (plist-get result :error)))
+         (if error
+             (message "herdrel: %s" error)
+           (let ((sessions (herdrel-agent--sorted-sessions
+                            (or (plist-get result :sessions) nil))))
+             (if (null sessions)
+                 (message "herdrel: no sessions to resume for %s" backend)
+               (let* ((alist (herdrel-agent--session-completions sessions))
+                      (choice (completing-read "Resume session: " alist nil t)))
+                 (when choice
+                   (herdrel-agent-resume-session
+                    backend (cdr (assoc choice alist)))))))))))))
+
+(defun herdrel-agent--read-resume-last-args ()
+  "Read arguments for `herdrel-agent-resume-last'."
+  (herdrel-ensure-connected)
+  (list (herdrel-agent-read-backend 'resume-last)
+        (if current-prefix-arg
+            (herdrel-read-machine)
+          (herdrel--run-machine))
+        nil))
+
+;;;###autoload
+(defun herdrel-agent-resume-last (backend &optional machine cwd)
+  "Resume the latest session for BACKEND on MACHINE in CWD.
+Return the new or attached Core terminal address."
+  (interactive (herdrel-agent--read-resume-last-args))
+  (herdrel-ensure-connected)
+  (let* ((spec (herdrel-agent--backend-spec backend 'resume-last))
+         (cwd (or cwd (herdrel-current-directory)))
+         (ctx (list :backend backend :machine machine :cwd cwd))
+         (command (herdrel-chat-backend-resume-last-command spec ctx))
+         (address (herdrel-agent--launch command machine cwd nil nil nil)))
+    (herdrel-agent--maybe-open-chat address)
+    address))
+
+(provide 'herdrel-agent-commands)
+;;; herdrel-agent-commands.el ends here

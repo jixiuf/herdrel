@@ -32,6 +32,9 @@
 (declare-function herdrel-project-list "herdrel-extras" ())
 (declare-function herdrel-project-run-agent "herdrel-extras" ())
 (declare-function herdrel-chat-open "herdrel-chat" (address))
+(declare-function herdrel-agent-new "herdrel-agent-commands"
+                  (backend &optional machine cwd group name task))
+(declare-function herdrel-agent-resume "herdrel-agent-commands" (backend machine))
 
 ;;; Faces (using standard built-in inheritances)
 
@@ -1662,6 +1665,7 @@ This option leaves the global `repeat-mode' setting unchanged."
      ("K" . ,#'herdrel-project-run-agent)
      ("i" . ,#'herdrel-interrupt) ("k" . ,#'herdrel-kill) ("x" . ,#'herdrel-rm)
      ("R" . ,#'herdrel-rename) ("P" . ,#'herdrel-toggle-pin)
+     ("N" . ,#'herdrel-agent-new) ("O" . ,#'herdrel-agent-resume)
      ("u" . ,#'herdrel-mark-unread-command) ("g" . ,#'herdrel-set-group)
      ("G" . ,#'herdrel-restore-group) ("m" . ,#'herdrel-machines)
      ("d" . ,#'herdrel-diff) ("f" . ,#'herdrel-find-file)
@@ -1694,9 +1698,11 @@ Bind it to your preferred prefix, e.g.:
     ("S" "Send text" herdrel-send)
     ("d" "Git diff" herdrel-diff)
     ("F" "Find file" herdrel-find-file)
-    ("T" "Chat (fx)" herdrel-chat-open)]
+    ("T" "Open chat" herdrel-chat-open)]
    ["Lifecycle"
     ("n" "New terminal" herdrel-run)
+    ("A" "New agent" herdrel-agent-new)
+    ("O" "Resume agent" herdrel-agent-resume)
     ("N" "Duplicate terminal" herdrel-duplicate)
     ("t" "New from template" herdrel-run-template)
     ("i" "Interrupt" herdrel-interrupt)
@@ -1733,6 +1739,8 @@ Bind it to your preferred prefix, e.g.:
     ("p" "Previous terminal" herdrel-prev)]
    ["Run & Collaborate"
     ("r" "New terminal" herdrel-run)
+    ("N" "New agent" herdrel-agent-new)
+    ("O" "Resume agent" herdrel-agent-resume)
     ("t" "New from template" herdrel-run-template)
     ("o" "Observe (read-only)" herdrel-observe)
     ("C" "Compose prompt buffer" herdrel-compose)
@@ -1742,7 +1750,7 @@ Bind it to your preferred prefix, e.g.:
     ("U" "Upload file (put)" herdrel-put-file)
     ("d" "Git diff" herdrel-diff)
     ("f" "Find file" herdrel-find-file)
-    ("T" "Chat (fx)" herdrel-chat-open)]
+    ("T" "Open chat" herdrel-chat-open)]
    ["Manage"
     ("P" "Toggle pin" herdrel-toggle-pin)
     ("u" "Mark unread" herdrel-mark-unread-command)

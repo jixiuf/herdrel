@@ -297,6 +297,130 @@ error string when parsing output failed."
            (funcall on-success result))))
      on-error on-timeout)))
 
+(defun herdrel-chat-fx--terminal-for-pid (machine pid)
+  "Return the live Core terminal address matching MACHINE and PID, or nil."
+  (when (and (integerp pid) (> pid 0))
+    (cl-loop for record in (herdrel-terminals :live t)
+             for address = (plist-get record :address)
+             when (and (equal (herdrel-address-machine address) machine)
+                       (eql (herdrel-fx-terminal-pid record) pid))
+             return address)))
+
+(defun herdrel-chat-fx--generic-session (saved live machine)
+  "Build a generic resume record from fx SAVED and LIVE sessions for MACHINE."
+  (let* ((id (or (plist-get saved :id) (plist-get live :id)))
+         (saved-title (plist-get saved :title))
+         (live-title (plist-get live :title))
+         (title (cond ((and (stringp saved-title) (not (string-empty-p saved-title)))
+                       saved-title)
+                      ((and (stringp live-title) (not (string-empty-p live-title)))
+                       live-title)
+                      (t "")))
+         (cwd (or (plist-get saved :workspace-root)
+                  (plist-get live :workspace-root)))
+         (pid (plist-get live :pid))
+         (terminal (and pid (herdrel-chat-fx--terminal-for-pid machine pid))))
+    (list :backend "fx"
+          :id id
+          :title title
+          :machine machine
+          :cwd cwd
+          :updated (or (plist-get saved :updated)
+                       (plist-get live :updated))
+          :history-len (plist-get saved :history-len)
+          :state (if live "live" "saved")
+          :live (and live t)
+          :pid pid
+          :terminal terminal
+          :backend-state (plist-get live :state)
+          :ref (list :id id :workspace-root cwd :pid pid))))
+
+(defun herdrel-chat-fx--merge-sessions (machine saved live)
+  "Merge SAVED and LIVE fx sessions for MACHINE into generic records."
+  (let ((live-by-id (make-hash-table :test #'equal))
+        (seen (make-hash-table :test #'equal))
+        (result nil))
+    (dolist (session live)
+      (when-let* ((id (plist-get session :id)))
+        (puthash id session live-by-id)))
+    (dolist (session saved)
+      (when-let* ((id (plist-get session :id)))
+        (puthash id t seen)
+        (push (herdrel-chat-fx--generic-session
+               session (gethash id live-by-id) machine)
+              result)))
+    (dolist (session live)
+      (when-let* ((id (plist-get session :id)))
+        (unless (gethash id seen)
+          (push (herdrel-chat-fx--generic-session nil session machine)
+                result))))
+    (sort (nreverse result)
+          (lambda (a b)
+            (> (or (plist-get a :updated) 0)
+               (or (plist-get b :updated) 0))))))
+
+(defun herdrel-chat-fx--sessions-error (result)
+  "Return an error message for fx sessions RESULT, or nil when usable."
+  (cond
+   ((null result)
+    "fx sessions request failed")
+   ((not (eql (plist-get result :code) 0))
+    (format "fx sessions failed: %s"
+            (or (herdrel-chat-fx--single-line (plist-get result :stderr))
+                "unknown error")))
+   ((not (herdrel-fx-parse-saved-response
+          (plist-get result :stdout)))
+    "fx sessions output not recognized")
+   (t nil)))
+
+(defun herdrel-chat-fx--list-sessions (ctx callback)
+  "List fx sessions for CTX and call CALLBACK with a response plist.
+The saved session list is required; live session discovery is best effort."
+  (let* ((machine (plist-get ctx :machine))
+         (live-command "fx sessions --live --all --json")
+         (saved-command "fx sessions --all --json --limit 100"))
+    (herdrel-chat-backend-exec-login
+     ctx live-command
+     (lambda (live-result)
+       (let ((live (and live-result
+                        (eql (plist-get live-result :code) 0)
+                        (herdrel-fx-parse-live
+                         (plist-get live-result :stdout)))))
+         (herdrel-chat-backend-exec-login
+          ctx saved-command
+          (lambda (saved-result)
+            (let ((problem (herdrel-chat-fx--sessions-error saved-result)))
+              (if problem
+                  (funcall callback (list :error problem))
+                (let* ((saved-resp
+                        (herdrel-fx-parse-saved-response
+                         (plist-get saved-result :stdout)))
+                       (sessions (herdrel-chat-fx--merge-sessions
+                                  machine
+                                  (plist-get saved-resp :sessions)
+                                  live)))
+                  (funcall callback
+                           (list :ok t :sessions sessions))))))))))))
+
+(defun herdrel-chat-fx--new-command (_ctx opts)
+  "Return the command plist starting a new fx session with OPTS."
+  (list :line "fx"
+        :name (or (plist-get opts :name) "fx")))
+
+(defun herdrel-chat-fx--resume-command (_ctx session)
+  "Return the command plist resuming fx SESSION."
+  (let ((id (and (listp session) (plist-get session :id))))
+    (unless (herdrel-chat-fx--valid-session-id id)
+      (user-error "Invalid fx session id: %S" id))
+    (list :line (format "fx session resume %s"
+                        (herdrel-chat-backend-shell-quote id))
+          :name "fx")))
+
+(defun herdrel-chat-fx--resume-last-command (_ctx)
+  "Return the command plist resuming the latest workspace fx session."
+  (list :line "fx session resume last"
+        :name "fx"))
+
 (defun herdrel-chat-fx--on-core-event (_ctx event)
   "Return refresh actions for fx on Core EVENT.
 CTX is ignored; fx re-resolves its live session on refresh."
@@ -309,13 +433,19 @@ CTX is ignored; fx re-resolves its live session on refresh."
 
 (herdrel-chat-backend-register
  "fx"
- (list :match #'herdrel-fx-terminal-p
+ (list :label "fx"
+       :match #'herdrel-fx-terminal-p
        :fetch #'herdrel-chat-fx--fetch
        :live #'herdrel-chat-fx--live
        :prompt #'herdrel-chat-fx--prompt
        :answer #'herdrel-chat-fx--answer
+       :list-sessions #'herdrel-chat-fx--list-sessions
+       :new-command #'herdrel-chat-fx--new-command
+       :resume-command #'herdrel-chat-fx--resume-command
+       :resume-last-command #'herdrel-chat-fx--resume-last-command
        :on-core-event #'herdrel-chat-fx--on-core-event
-       :capabilities '(:streaming t :live-poll t :event-driven t)))
+       :capabilities '(:streaming t :live-poll t :event-driven t
+                       :new t :resume t :resume-last t :list-sessions t)))
 
 (provide 'herdrel-chat-fx)
 ;;; herdrel-chat-fx.el ends here
