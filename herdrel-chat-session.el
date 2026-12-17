@@ -756,10 +756,16 @@ session generation while it was in flight."
                (herdrel-chat--session-refresh
                 session herdrel-chat-refresh-debounce)))))))))
 
-(defun herdrel-chat--session-for-terminal (address record)
-  "Return or create the chat session for terminal RECORD at ADDRESS."
+(defun herdrel-chat--session-for-terminal (address record &optional backend)
+  "Return or create the chat session for terminal RECORD at ADDRESS.
+When BACKEND is non-nil, use that registered backend instead of
+matching RECORD; this avoids a race when a just-launched terminal has
+not yet reported its program in Core state."
   (or (gethash address herdrel-chat--session-table)
-      (let* ((matched (herdrel-agent-backend-for-terminal record))
+      (let* ((matched (if backend
+                          (let ((spec (herdrel-agent-backend-get backend)))
+                            (and spec (cons backend spec)))
+                        (herdrel-agent-backend-for-terminal record)))
              (backend (car matched))
              (spec (cdr matched)))
         (unless matched

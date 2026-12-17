@@ -18,7 +18,7 @@
 (require 'herdrel-commands)
 (require 'herdrel-agent-backend)
 
-(declare-function herdrel-chat-open-terminal "herdrel-chat" (address))
+(declare-function herdrel-chat-open-terminal "herdrel-chat" (address &optional backend))
 
 (defcustom herdrel-agent-open-chat t
   "When non-nil, open the Org chat view after starting or resuming an agent.
@@ -154,17 +154,17 @@ terminal address."
       (accept-process-output nil 0.05))
     (herdrel-terminals :address address)))
 
-(defun herdrel-agent--maybe-open-chat (address)
-  "Open the chat view for ADDRESS when `herdrel-agent-open-chat' is non-nil.
+(defun herdrel-agent--maybe-open-chat (address backend)
+  "Open the chat view for ADDRESS using BACKEND when enabled.
 A terminal view stays available when the backend cannot attach a chat."
   (when (and herdrel-agent-open-chat (stringp address))
     (condition-case err
-        (herdrel-chat-open-terminal address)
+        (herdrel-chat-open-terminal address backend)
       (error
        (if (and (string-match-p "Unknown terminal" (error-message-string err))
                 (herdrel-agent--terminal-settled-p address))
            (condition-case err2
-               (herdrel-chat-open-terminal address)
+               (herdrel-chat-open-terminal address backend)
              (error
               (message "herdrel: opening terminal %s; chat view unavailable: %s"
                        address (error-message-string err2))
@@ -173,11 +173,12 @@ A terminal view stays available when the backend cannot attach a chat."
                   address (error-message-string err))
          (herdrel-open-terminal address))))))
 
-(defun herdrel-agent--open-terminal (address)
-  "Open ADDRESS as chat when enabled, otherwise as a terminal."
+(defun herdrel-agent--open-terminal (address &optional backend)
+  "Open ADDRESS as chat when enabled, otherwise as a terminal.
+Optional BACKEND selects the chat backend directly."
   (if herdrel-agent-open-chat
       (condition-case err
-          (herdrel-chat-open-terminal address)
+          (herdrel-chat-open-terminal address backend)
         (error
          (message "herdrel: chat view unavailable for %s: %s"
                   address (error-message-string err))
@@ -201,7 +202,7 @@ Return the new Core terminal address."
          (command (herdrel-agent-backend-new-command
                    spec ctx (list :name name :group group :task task)))
          (address (herdrel-agent--launch command machine cwd group name task)))
-    (herdrel-agent--maybe-open-chat address)
+    (herdrel-agent--maybe-open-chat address backend)
     address))
 
 ;;;###autoload
@@ -215,7 +216,7 @@ of starting a duplicate resume process."
     (if (and (stringp terminal)
              (herdrel-terminals :address terminal :live t))
         (progn
-          (herdrel-agent--open-terminal terminal)
+          (herdrel-agent--open-terminal terminal backend)
           terminal)
       (let* ((location (herdrel-agent--normalize-location
                         (plist-get session :machine)
@@ -227,7 +228,7 @@ of starting a duplicate resume process."
                        spec ctx session))
              (address (herdrel-agent--launch
                        command machine cwd nil nil nil)))
-        (herdrel-agent--maybe-open-chat address)
+        (herdrel-agent--maybe-open-chat address backend)
         address))))
 
 (defun herdrel-agent--sorted-sessions (sessions)
@@ -332,7 +333,7 @@ Return the new or attached Core terminal address."
          (ctx (list :backend backend :machine machine :cwd cwd))
          (command (herdrel-agent-backend-resume-last-command spec ctx))
          (address (herdrel-agent--launch command machine cwd nil nil nil)))
-    (herdrel-agent--maybe-open-chat address)
+    (herdrel-agent--maybe-open-chat address backend)
     address))
 
 (provide 'herdrel-agent-commands)
