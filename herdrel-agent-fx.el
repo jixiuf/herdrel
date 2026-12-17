@@ -53,20 +53,21 @@ Return nil when PID is not a positive integer."
        "id=${f%/lock}; id=${id##*/}; "
        "[ -n \"$id\" ] && printf '%s\\n' \"$id\"; break; done"))))
 
-(defun herdrel-agent-fx--fetch-detail (ctx session callback)
-  "Fetch fx detail for SESSION in CTX and call CALLBACK with its result.
-SESSION is a live fx session plist with at least :id."
-  (let* ((tail (or (plist-get ctx :tail) 200))
-         (id (plist-get session :id))
-         (command (format "fx session %s --json --tail %d"
-                          (herdrel-agent-backend-shell-quote id)
-                          tail)))
+(defun herdrel-agent-fx--fetch-detail-tail (ctx session id tail callback)
+  "Fetch fx detail for SESSION ID in CTX using TAIL turns via CALLBACK.
+If Core truncates the output, retry with fewer turns so the JSON stays
+within Core's machine.exec output limit."
+  (let ((command (format "fx session %s --json --tail %d"
+                         (herdrel-agent-backend-shell-quote id)
+                         tail)))
     (herdrel-agent-backend-exec-login
      ctx command
      (lambda (result)
        (let ((code (and result (plist-get result :code)))
              (stdout (and result (plist-get result :stdout)))
-             (stderr (and result (plist-get result :stderr))))
+             (stderr (and result (plist-get result :stderr)))
+             (truncated (and result
+                             (plist-get result :truncated))))
          (cond
           ((null result)
            (funcall callback (list :error "fx session request failed")))
@@ -76,20 +77,40 @@ SESSION is a live fx session plist with at least :id."
                           (format "fx session failed: %s"
                                   (or (herdrel-agent-fx--single-line stderr)
                                       "unknown error")))))
+          ((and truncated (> tail 1))
+           (herdrel-agent-fx--fetch-detail-tail
+            ctx session id (max 1 (/ tail 2)) callback))
+          (truncated
+           (funcall callback
+                    (list :error
+                          (format "fx session %s output exceeds Core's machine.exec output limit"
+                                  id))))
           (t
            (condition-case err
-               (funcall callback
-                        (list :ok t
-                              :ref session
-                              :session-id id
-                              :state (or (plist-get session :state) "unknown")
-                              :model (plist-get session :model)
-                              :items (or (herdrel-fx-items stdout) nil)))
+               (let ((detail (herdrel-fx-parse-detail stdout)))
+                 (if detail
+                     (funcall callback
+                              (list :ok t
+                                    :ref session
+                                    :session-id id
+                                    :state (or (plist-get session :state) "unknown")
+                                    :model (plist-get session :model)
+                                    :items (plist-get detail :items)))
+                   (funcall callback
+                            (list :error
+                                  "fx session output not recognized"))))
              (error
               (funcall callback
                        (list :error
                              (format "fx chat error: %s"
                                      (error-message-string err)))))))))))))
+
+(defun herdrel-agent-fx--fetch-detail (ctx session callback)
+  "Fetch fx detail for SESSION in CTX and call CALLBACK with its result.
+SESSION is a live fx session plist with at least :id."
+  (let* ((tail (max 1 (or (plist-get ctx :tail) 200)))
+         (id (plist-get session :id)))
+    (herdrel-agent-fx--fetch-detail-tail ctx session id tail callback)))
 
 (defun herdrel-agent-fx--no-session (_ctx callback)
   "Call CALLBACK with an empty snapshot when fx has no session yet."
