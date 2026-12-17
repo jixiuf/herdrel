@@ -493,7 +493,9 @@ Items that already match the rendered prefix are left untouched."
       (let ((inhibit-read-only t)
             (buffer-undo-list t))
         (erase-buffer)
-        (insert (propertize "❯ " 'face 'herdrel-chat-prompt
+        ;; Start the prompt as a top-level Org heading so interactive
+        ;; folding of the last transcript heading stops before this line.
+        (insert (propertize "* ❯ " 'face 'herdrel-chat-prompt
                             'read-only t
                             'front-sticky t
                             'rear-nonsticky t

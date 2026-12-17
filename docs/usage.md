@@ -97,7 +97,8 @@ backend interface (`:list-sessions`, `:new-command`, `:resume-command`,
 
 With an fx terminal open, **`M-x herdrel-chat-open`** (`C-c h T`) opens
 a read-only Org view of its transcript.  The input area at the bottom is
-editable; press `C-c C-c` to send.  Blocked questions render as Org
+editable and starts with a top-level `* ❯` heading so Org folding the
+last turn never hides the prompt; press `C-c C-c` to send.  Blocked questions render as Org
 checkboxes and support multiple selections or a free-text answer.  User and Assistant
 headings show the first meaningful content line; tool headings show the
 command directly and start folded; a new turn auto-folds turns older

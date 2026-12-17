@@ -232,6 +232,32 @@
           (should-not (get-char-property (1- (point)) 'invisible)))
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-interactive-fold-keeps-prompt ()
+  "Org folding the last transcript heading must keep the prompt visible."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-prompt-fold*"))
+        (items (list (list :id "u1" :kind 'user :text "question" :turn 1)
+                     (list :id "a1" :kind 'agent :text "answer" :turn 1))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
+          (goto-char (point-min))
+          (should (re-search-forward "^\\*\\* Assistant" nil t))
+          (beginning-of-line)
+          (org-fold-hide-subtree)
+          (goto-char (point-max))
+          (search-backward "❯")
+          (should-not (org-fold-folded-p (point)))
+          (should-not (get-char-property (line-beginning-position) 'invisible))
+          (should-not (get-char-property (1- (line-beginning-position))
+                                         'invisible))
+          ;; The last heading body is still folded.
+          (goto-char (point-min))
+          (should (re-search-forward "^answer$" nil t))
+          (should (org-fold-folded-p (match-beginning 0))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-auto-folds-old-turns ()
   "Fold turns older than the latest two when a new turn starts."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-fold*"))
@@ -713,7 +739,7 @@
                 (should-not (string-match-p "Waiting for a live fx session"
                                             (buffer-string)))
                 (should (string-match-p "no session yet" header-line-format))
-                (should (equal (buffer-string) "❯ "))
+                (should (equal (buffer-string) "* ❯ "))
                 (should-not (timerp (herdrel-chat--session-poll-timer
                                      session)))
                 (should-not (timerp (herdrel-chat--session-debounce-timer
