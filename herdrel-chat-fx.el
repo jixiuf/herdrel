@@ -77,15 +77,13 @@ SESSION is a live fx session plist with at least :id."
                                       "unknown error")))))
           (t
            (condition-case err
-               (let* ((detail (herdrel-fx-parse-detail stdout))
-                      (history-len (or (plist-get detail :history-len) 0)))
+               (let* ((detail (herdrel-fx-parse-detail stdout)))
                  (funcall callback
                           (list :ok t
                                 :ref session
                                 :session-id id
                                 :state (or (plist-get session :state) "unknown")
                                 :model (plist-get session :model)
-                                :history-len history-len
                                 :items (or (plist-get detail :items) nil))))
              (error
               (funcall callback
@@ -102,8 +100,7 @@ SESSION is a live fx session plist with at least :id."
   (funcall callback
            (list :ok t
                  :no-session t
-                 :items nil
-                 :history-len 0)))
+                 :items nil)))
 (defun herdrel-chat-fx--fetch-pid (ctx pid callback &optional on-missing)
   "Try the fx lock for PID in CTX and fetch its detail via CALLBACK.
 Call ON-MISSING instead of returning no-session when no lock id is found."
@@ -327,12 +324,10 @@ error string when parsing output failed."
           :cwd cwd
           :updated (or (plist-get saved :updated)
                        (plist-get live :updated))
-          :history-len (plist-get saved :history-len)
           :state (if live "live" "saved")
           :live (and live t)
           :pid pid
           :terminal terminal
-          :backend-state (plist-get live :state)
           :ref (list :id id :workspace-root cwd :pid pid))))
 
 (defun herdrel-chat-fx--merge-sessions (machine saved live)
@@ -444,7 +439,7 @@ CTX is ignored; fx re-resolves its live session on refresh."
        :resume-command #'herdrel-chat-fx--resume-command
        :resume-last-command #'herdrel-chat-fx--resume-last-command
        :on-core-event #'herdrel-chat-fx--on-core-event
-       :capabilities '(:streaming t :live-poll t :event-driven t
+       :capabilities '(:live-poll t
                        :new t :resume t :resume-last t :list-sessions t)))
 
 (provide 'herdrel-chat-fx)

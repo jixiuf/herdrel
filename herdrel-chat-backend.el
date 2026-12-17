@@ -171,8 +171,7 @@ ON-SUCCESS, ON-ERROR and ON-TIMEOUT receive the async outcomes."
   (when (listp result)
     (list :code (plist-get result :code)
           :stdout (herdrel-chat-backend-decode (plist-get result :stdout))
-          :stderr (herdrel-chat-backend-decode (plist-get result :stderr))
-          :timed-out (plist-get result :timed_out))))
+          :stderr (herdrel-chat-backend-decode (plist-get result :stderr)))))
 
 (defun herdrel-chat-backend-exec (ctx argv callback)
   "Run ARGV through Core's `machine.exec' for chat context CTX.

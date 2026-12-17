@@ -198,12 +198,20 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
            (herdrel-chat--insert-markdown prompt (if turn-start 2 4))
            (insert "\n"))
          (dolist (option options)
-           (let ((number (plist-get option :number))
-                 (label (herdrel-chat--single-line
-                         (or (plist-get option :label) ""))))
-             (insert (format "- [%s] [%d] %s\n"
+           (let* ((number (plist-get option :number))
+                  (label (herdrel-chat--single-line
+                          (or (plist-get option :label) "")))
+                  (description (plist-get option :description))
+                  (description
+                   (and (stringp description)
+                        (not (string-blank-p description))
+                        (herdrel-chat--single-line description))))
+             (insert (format "- [%s] [%d] %s%s\n"
                              (if (memql number selected) "X" " ")
-                             number label))))
+                             number label
+                             (if description
+                                 (concat " — " description)
+                               "")))))
          (when (and (stringp answer) (not (string-empty-p answer)))
            (unless (null options)
              (insert "\n"))

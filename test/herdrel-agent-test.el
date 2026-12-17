@@ -175,7 +175,7 @@
 (ert-deftest herdrel-agent-missing-capability-errors ()
   "Backends without a capability are rejected before launch."
   (let ((herdrel-chat-backends
-         (cons (cons "chat-only" (list :capabilities '(:streaming t)))
+         (cons (cons "chat-only" (list :capabilities nil))
                herdrel-chat-backends)))
     (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore))
       (should-error (herdrel-agent-new "chat-only") :type 'user-error)

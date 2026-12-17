@@ -110,7 +110,7 @@ pasting, so this should stay well above that limit."
                (:copier nil))
   "State for one terminal's chat backend session."
   address backend spec machine cwd pid ref
-  session-id state model history-len finished-items
+  session-id state model finished-items
   live-turn live-items finished-turn items
   (generation 0) in-flight pending-refresh live-in-flight (live-unchanged 0)
   poll-timer debounce-timer views last-error (loaded nil) (stale t)
@@ -434,7 +434,6 @@ again when the current request finishes."
             (herdrel-chat--session-session-id session) nil
             (herdrel-chat--session-state session) nil
             (herdrel-chat--session-model session) nil
-            (herdrel-chat--session-history-len session) 0
             (herdrel-chat--session-finished-items session) nil
             (herdrel-chat--session-live-turn session) nil
             (herdrel-chat--session-live-items session) nil
@@ -442,8 +441,7 @@ again when the current request finishes."
             (herdrel-chat--session-catchup-attempts session) 0
             (herdrel-chat--session-items session) nil)))
   (unless (plist-get result :no-session)
-  (let* ((history-len (or (plist-get result :history-len) 0))
-         (finished (or (plist-get result :items) nil))
+    (let* ((finished (or (plist-get result :items) nil))
          (old-live-turn (herdrel-chat--session-live-turn session))
          (old-live-items (herdrel-chat--session-live-items session))
          (finished-turn (herdrel-chat--session-finished-turn session))
@@ -461,8 +459,7 @@ again when the current request finishes."
       (setf (herdrel-chat--session-model session)
             (plist-get result :model)))
     (setq active (herdrel-chat--session-active-state-p session))
-    (setf (herdrel-chat--session-history-len session) history-len
-          (herdrel-chat--session-finished-items session) finished)
+    (setf (herdrel-chat--session-finished-items session) finished)
     (setq keep-live (and old-live-turn old-live-items
                          (or active
                              (not (herdrel-chat--live-committed-p
