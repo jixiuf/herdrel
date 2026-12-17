@@ -80,6 +80,23 @@
           (should (equal (plist-get args :name) "named"))
           (should (equal (plist-get args :task) "task")))))))
 
+(ert-deftest herdrel-agent-launch-disambiguates-terminal-name ()
+  "Launching an agent suffixes a name already used by a live terminal."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals)
+                 (lambda (&rest _args)
+                   (list (list :name "fx")
+                         (list :name "fx-2"))))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-unique" nil))))
+        (herdrel-agent-new "fake" nil "/repo" nil "fx")
+        (should (equal (plist-get (car calls) :name) "fx-3"))))))
+
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
   "New-agent command opens chat after launch by default."
   (herdrel-agent-test--with-fake-backend
