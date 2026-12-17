@@ -19,6 +19,20 @@
 (require 'herdrel-agent-backend)
 
 (declare-function herdrel-chat-open-terminal "herdrel-chat" (address &optional backend))
+(declare-function herdrel-chat--source-context "herdrel-chat" ())
+(declare-function herdrel-chat--finish-session-switch "herdrel-chat" (source new-address))
+
+(defun herdrel-agent--chat-source ()
+  "Return the current chat source context, unless cleanup is deferred."
+  (when (and (not (and (boundp 'herdrel-chat--defer-session-cleanup)
+                       (symbol-value 'herdrel-chat--defer-session-cleanup)))
+             (fboundp 'herdrel-chat--source-context))
+    (herdrel-chat--source-context)))
+
+(defun herdrel-agent--finish-chat-switch (source address)
+  "Clean up chat SOURCE after opening ADDRESS when applicable."
+  (when (and source (fboundp 'herdrel-chat--finish-session-switch))
+    (herdrel-chat--finish-session-switch source address)))
 
 (defcustom herdrel-agent-open-chat t
   "When non-nil, open the Org chat view after starting or resuming an agent.
@@ -182,7 +196,8 @@ terminal name, and TASK an optional initial message sent after launch.
 Return the new Core terminal address."
   (interactive (herdrel-agent--read-new-args))
   (herdrel-ensure-connected)
-  (let* ((location (herdrel-agent--normalize-location machine cwd))
+  (let* ((source (herdrel-agent--chat-source))
+         (location (herdrel-agent--normalize-location machine cwd))
          (machine (car location))
          (cwd (cdr location))
          (spec (herdrel-agent--backend-spec backend 'new))
@@ -191,6 +206,7 @@ Return the new Core terminal address."
                    spec ctx (list :name name :group group :task task)))
          (address (herdrel-agent--launch command machine cwd group name task)))
     (herdrel-agent--maybe-open-chat address backend)
+    (herdrel-agent--finish-chat-switch source address)
     address))
 
 ;;;###autoload
@@ -199,25 +215,29 @@ Return the new Core terminal address."
 When a live terminal is already attached to SESSION, open it instead
 of starting a duplicate resume process."
   (herdrel-ensure-connected)
-  (let* ((spec (herdrel-agent--backend-spec backend 'resume))
-         (terminal (plist-get session :terminal)))
-    (if (and (stringp terminal)
-             (herdrel-terminals :address terminal :live t))
-        (progn
-          (herdrel-agent--open-terminal terminal backend)
-          terminal)
-      (let* ((location (herdrel-agent--normalize-location
-                        (plist-get session :machine)
-                        (plist-get session :cwd)))
-             (machine (car location))
-             (cwd (cdr location))
-             (ctx (list :backend backend :machine machine :cwd cwd))
-             (command (herdrel-agent-backend-resume-command
-                       spec ctx session))
-             (address (herdrel-agent--launch
-                       command machine cwd nil nil nil)))
-        (herdrel-agent--maybe-open-chat address backend)
-        address))))
+  (let* ((source (herdrel-agent--chat-source))
+         (spec (herdrel-agent--backend-spec backend 'resume))
+         (terminal (plist-get session :terminal))
+         (address
+          (if (and (stringp terminal)
+                   (herdrel-terminals :address terminal :live t))
+              (progn
+                (herdrel-agent--open-terminal terminal backend)
+                terminal)
+            (let* ((location (herdrel-agent--normalize-location
+                              (plist-get session :machine)
+                              (plist-get session :cwd)))
+                   (machine (car location))
+                   (cwd (cdr location))
+                   (ctx (list :backend backend :machine machine :cwd cwd))
+                   (command (herdrel-agent-backend-resume-command
+                             spec ctx session))
+                   (launched (herdrel-agent--launch
+                              command machine cwd nil nil nil)))
+              (herdrel-agent--maybe-open-chat launched backend)
+              launched))))
+    (herdrel-agent--finish-chat-switch source address)
+    address))
 
 (defun herdrel-agent--sorted-sessions (sessions)
   "Return SESSIONS sorted by most recently updated first."
@@ -327,7 +347,8 @@ non-nil list sessions from every workspace on MACHINE."
 Return the new or attached Core terminal address."
   (interactive (herdrel-agent--read-resume-last-args))
   (herdrel-ensure-connected)
-  (let* ((spec (herdrel-agent--backend-spec backend 'resume-last))
+  (let* ((source (herdrel-agent--chat-source))
+         (spec (herdrel-agent--backend-spec backend 'resume-last))
          (location (herdrel-agent--normalize-location
                     machine
                     (or cwd
@@ -340,6 +361,7 @@ Return the new or attached Core terminal address."
          (command (herdrel-agent-backend-resume-last-command spec ctx))
          (address (herdrel-agent--launch command machine cwd nil nil nil)))
     (herdrel-agent--maybe-open-chat address backend)
+    (herdrel-agent--finish-chat-switch source address)
     address))
 
 (provide 'herdrel-agent-commands)

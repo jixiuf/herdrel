@@ -351,6 +351,78 @@
                        "t-live"))
         (should (equal opened '("t-live")))))))
 
+(ert-deftest herdrel-agent-resume-from-chat-kills-source ()
+  "Resuming from chat applies kill-old-buffer and kill-old-terminal."
+  (herdrel-agent-test--with-fake-backend
+   (let* ((original (current-buffer))
+         (old (generate-new-buffer " *agent-resume-old*"))
+         (new (generate-new-buffer " *agent-resume-new*"))
+         (herdrel-chat-kill-old-buffer t)
+         (herdrel-chat-kill-old-terminal t)
+         (killed nil))
+    (unwind-protect
+        (progn
+          (set-buffer old)
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--address "t-old")
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel-terminals)
+                     (lambda (&rest args)
+                       (let ((address (plist-get args :address)))
+                         (when (member address '("t-live" "t-old"))
+                           (list (list :address address :state "live"))))))
+                    ((symbol-function 'herdrel-agent--open-terminal)
+                     (lambda (_address &optional _backend)
+                       (set-buffer new)
+                       nil))
+                    ((symbol-function 'herdrel-kill-terminal)
+                     (lambda (address) (push address killed))))
+            (should (equal (herdrel-agent-resume-session
+                            "fake"
+                            (list :id "s" :state "live" :terminal "t-live"))
+                           "t-live")))
+          (should-not (buffer-live-p old))
+          (should (equal killed '("t-old")))
+          (should (eq (current-buffer) new)))
+      (set-buffer original)
+      (when (buffer-live-p old) (kill-buffer old))
+      (when (buffer-live-p new) (kill-buffer new))))))
+
+(ert-deftest herdrel-agent-new-from-chat-kills-source ()
+  "Starting a new agent from chat applies source cleanup options."
+  (let* ((original (current-buffer))
+         (old (generate-new-buffer " *agent-new-old*"))
+         (new (generate-new-buffer " *agent-new-new*"))
+         (herdrel-chat-kill-old-buffer t)
+         (herdrel-agent-open-chat t)
+         (killed nil))
+    (herdrel-agent-test--with-fake-backend
+      (unwind-protect
+          (progn
+            (set-buffer old)
+            (herdrel-chat-mode)
+            (setq-local herdrel-chat--address "t-old")
+            (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                      ((symbol-function 'herdrel-create-terminal)
+                       (lambda (&rest _args) (cons "t-new" nil)))
+                      ((symbol-function 'herdrel-chat-open-terminal)
+                       (lambda (_address &optional _backend)
+                         (set-buffer new)
+                         nil))
+                      ((symbol-function 'herdrel-terminals)
+                       (lambda (&rest args)
+                         (when (equal (plist-get args :address) "t-old")
+                           (list (list :address "t-old" :state "live")))))
+                      ((symbol-function 'herdrel-kill-terminal)
+                       (lambda (address) (push address killed))))
+              (should (equal (herdrel-agent-new "fake") "t-new")))
+            (should-not (buffer-live-p old))
+            (should-not killed)
+            (should (eq (current-buffer) new)))
+        (set-buffer original)
+        (when (buffer-live-p old) (kill-buffer old))
+        (when (buffer-live-p new) (kill-buffer new))))))
+
 (ert-deftest herdrel-agent-resume-last-launches-command ()
   "Resume-last uses the backend's resume-last command in the current directory."
   (herdrel-agent-test--with-fake-backend

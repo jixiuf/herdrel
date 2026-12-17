@@ -1084,11 +1084,11 @@
       (when (buffer-live-p new) (kill-buffer new)))))
 
 (ert-deftest herdrel-chat-slash-new-can-keep-old-buffer ()
-  "Setting `herdrel-chat-new-kill-old-buffer' to nil keeps the old chat."
+  "Setting `herdrel-chat-kill-old-buffer' to nil keeps the old chat."
   (let* ((original (current-buffer))
          (old (generate-new-buffer " *herdrel-chat-new-keep*"))
          (new (generate-new-buffer " *herdrel-chat-new-result*"))
-         (herdrel-chat-new-kill-old-buffer nil)
+         (herdrel-chat-kill-old-buffer nil)
          (session (herdrel-chat-test--make-session "t7")))
     (unwind-protect
         (progn
@@ -1114,10 +1114,10 @@
       (when (buffer-live-p new) (kill-buffer new)))))
 
 (ert-deftest herdrel-chat-slash-new-can-kill-old-terminal ()
-  "Setting `herdrel-chat-new-kill-old-terminal' terminates the old terminal."
+  "Setting `herdrel-chat-kill-old-terminal' terminates the old terminal."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-new-kill-term*"))
-         (herdrel-chat-new-kill-old-buffer nil)
-         (herdrel-chat-new-kill-old-terminal t)
+         (herdrel-chat-kill-old-buffer nil)
+         (herdrel-chat-kill-old-terminal t)
          (session (herdrel-chat-test--make-session "t7"))
          (killed nil))
     (unwind-protect

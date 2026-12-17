@@ -733,6 +733,37 @@ accepted for `revert-buffer' remapping."
              (lambda ()
                (herdrel-chat--handle-send-timeout session send-id)))))
 
+(defun herdrel-chat--source-context ()
+  "Return (BUFFER . ADDRESS) when the current buffer is a chat view."
+  (when (derived-mode-p 'herdrel-chat-mode)
+    (cons (current-buffer) herdrel-chat--address)))
+
+(defun herdrel-chat--finish-session-switch (source new-address)
+  "Apply chat cleanup settings after switching SOURCE to NEW-ADDRESS.
+SOURCE is (BUFFER . ADDRESS) captured from the previous chat view."
+  (when source
+    (let ((old-buffer (car source))
+          (old-address (cdr source)))
+      (when (and herdrel-chat-kill-old-buffer
+                 (buffer-live-p old-buffer)
+                 (not (eq old-buffer (current-buffer)))
+                 (with-current-buffer old-buffer
+                   (derived-mode-p 'herdrel-chat-mode)))
+        (with-current-buffer old-buffer
+          (set-buffer-modified-p nil))
+        (kill-buffer old-buffer))
+      (when (and herdrel-chat-kill-old-terminal
+                 (stringp old-address)
+                 (not (equal old-address new-address))
+                 (herdrel-terminals :address old-address :live t))
+        (condition-case err
+            (progn
+              (herdrel-kill-terminal old-address)
+              (message "herdrel: killed old terminal %s" old-address))
+          (error
+           (message "herdrel: could not kill old terminal %s: %s"
+                    old-address (error-message-string err))))))))
+
 (defun herdrel-chat--start-new-session (session text)
   "Start a sibling session for SESSION and restore TEXT on failure.
 The new session keeps SESSION's backend, machine, working directory
@@ -748,26 +779,11 @@ and logical group when they are available."
                   (and record (herdrel-terminal-field record 'cwd))))
          (group (and record (herdrel-terminal-field record 'group))))
     (condition-case err
-        (let ((new-address (herdrel-agent-new backend machine cwd group)))
-          (when (and herdrel-chat-new-kill-old-buffer
-                     (buffer-live-p old-buffer)
-                     (not (eq old-buffer (current-buffer)))
-                     (with-current-buffer old-buffer
-                       (derived-mode-p 'herdrel-chat-mode)))
-            (with-current-buffer old-buffer
-              (set-buffer-modified-p nil))
-            (kill-buffer old-buffer))
-          (when (and herdrel-chat-new-kill-old-terminal
-                     (stringp address)
-                     (not (equal address new-address))
-                     (herdrel-terminals :address address :live t))
-            (condition-case kill-err
-                (progn
-                  (herdrel-kill-terminal address)
-                  (message "herdrel: killed old terminal %s" address))
-              (error
-               (message "herdrel: could not kill old terminal %s: %s"
-                        address (error-message-string kill-err)))))
+        (let ((new-address
+               (let ((herdrel-chat--defer-session-cleanup t))
+                 (herdrel-agent-new backend machine cwd group))))
+          (herdrel-chat--finish-session-switch
+           (cons old-buffer address) new-address)
           (message "Started new session %s" new-address)
           new-address)
       (error
