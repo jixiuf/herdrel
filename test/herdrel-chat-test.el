@@ -100,6 +100,66 @@
     (should (> (length command) 160))
     (should (equal (herdrel-fx-tool-summary args "shell") command))))
 
+(ert-deftest herdrel-fx-parses-answered-questions ()
+  "Answered ask_user_question calls become question items with selections."
+  (let* ((detail (herdrel-chat-test--fixture "fx-question-detail.json"))
+         (items (herdrel-fx-items detail))
+         (questions (cl-remove-if-not
+                     (lambda (item) (eq (plist-get item :kind) 'question))
+                     items)))
+    (should (= (length questions) 2))
+    (let ((first (nth 0 questions))
+          (second (nth 1 questions)))
+      (should (equal (plist-get first :prompt) "Which environment?"))
+      (should (equal (mapcar (lambda (option) (plist-get option :label))
+                             (plist-get first :options))
+                     '("staging" "production" "qa")))
+      (should (equal (plist-get first :selected) '(1 3)))
+      (should-not (plist-get first :answer))
+      (should (equal (plist-get second :prompt) "Custom answer?"))
+      (should-not (plist-get second :selected))
+      (should (equal (plist-get second :answer) "my custom env")))
+    ;; The answered calls are not left as raw tool items.
+    (should-not (cl-some (lambda (item)
+                           (and (eq (plist-get item :kind) 'tool)
+                                (equal (plist-get item :name) "ask_user_question")))
+                         items))))
+
+(ert-deftest herdrel-chat-renders-answered-question ()
+  "Render answered questions with checked options and free-text answers."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-question*"))
+        (items (list (list :id "u1" :kind 'user :text "ask" :turn 1)
+                     (list :id "q1" :kind 'question :title "Question"
+                           :prompt "Which environment?"
+                           :options '((:number 1 :label "staging")
+                                      (:number 2 :label "production")
+                                      (:number 3 :label "qa"))
+                           :selected '(1 3)
+                           :answer nil :turn 1)
+                     (list :id "q2" :kind 'question :title "Question"
+                           :prompt "Custom answer?"
+                           :options '((:number 1 :label "yes")
+                                      (:number 2 :label "no"))
+                           :selected nil
+                           :answer "my custom env" :turn 1))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
+          (let ((text (buffer-string)))
+            (should (string-match-p
+                     "^\\*\\*\\* Question: Which environment\\?$" text))
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging$" text))
+            (should (string-match-p "^- \\[ \\] \\[2\\] production$" text))
+            (should (string-match-p "^- \\[X\\] \\[3\\] qa$" text))
+            (should (string-match-p "^Answer: my custom env$" text)))
+          ;; Answered choices are display-only, not interactive checkboxes.
+          (goto-char (point-min))
+          (should (re-search-forward "^- \\[X\\] \\[1\\] staging$" nil t))
+          (should (eq (key-binding (kbd "SPC")) #'herdrel-chat-space)))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-fx-parses-tool-output ()
   "Parse finished tool results, including JSON shell output and live previews."
   (let* ((detail (concat

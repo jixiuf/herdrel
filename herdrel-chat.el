@@ -181,6 +181,39 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
                (insert (herdrel-org-escape-block-line line) "\n"))
              (insert "#+end_example\n"))
            (insert "\n"))))
+      ('question
+       (let* ((title (or (plist-get item :title) "Question"))
+              (prompt (or (plist-get item :prompt) ""))
+              (options (plist-get item :options))
+              (selected (plist-get item :selected))
+              (answer (plist-get item :answer))
+              (summary (herdrel-chat--heading-summary prompt)))
+         (herdrel-chat--insert-heading
+          (format "%s %s%s"
+                  (if turn-start "*" "***")
+                  title
+                  (if summary (concat ": " summary) ""))
+          id)
+         (unless (string-empty-p prompt)
+           (herdrel-chat--insert-markdown prompt (if turn-start 2 4))
+           (insert "\n"))
+         (dolist (option options)
+           (let ((number (plist-get option :number))
+                 (label (herdrel-chat--single-line
+                         (or (plist-get option :label) ""))))
+             (insert (format "- [%s] [%d] %s\n"
+                             (if (memql number selected) "X" " ")
+                             number label))))
+         (when (and (stringp answer) (not (string-empty-p answer)))
+           (unless (null options)
+             (insert "\n"))
+           (if (string-match-p "\n" answer)
+               (progn
+                 (insert "Answer:\n")
+                 (dolist (line (split-string answer "\n"))
+                   (insert "  " line "\n")))
+             (insert (format "Answer: %s\n" answer))))
+         (insert "\n")))
       ('blocked
        (let* ((title (or (plist-get item :title) "blocked"))
               (place (plist-get item :place))
