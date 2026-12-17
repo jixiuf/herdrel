@@ -98,6 +98,10 @@ terminal address."
          (line (plist-get command :line))
          (cwd (or (plist-get command :cwd) cwd))
          (machine (or (plist-get command :machine) machine))
+         (cwd (if (and (not (herdrel--nonempty machine))
+                       (herdrel--nonempty cwd))
+                  (expand-file-name cwd)
+                cwd))
          (name (herdrel-agent--unique-terminal-name
                 (or name (plist-get command :name))))
          (result
