@@ -98,9 +98,10 @@ backend interface (`:list-sessions`, `:new-command`, `:resume-command`,
 With an fx terminal open, **`M-x herdrel-chat-open`** (`C-c h T`) opens
 a read-only Org view of its transcript.  The input area at the bottom is
 editable; press `C-c C-c` to send.  Blocked questions render as Org
-checkboxes and support multiple selections or a free-text answer.  Tool
-headings show the command directly and start folded; a new turn
-auto-folds turns older than the latest two.  Set
+checkboxes and support multiple selections or a free-text answer.  User and Assistant
+headings show the first meaningful content line; tool headings show the
+command directly and start folded; a new turn auto-folds turns older
+than the latest two.  Set
 `herdrel-chat-show-tool-input` or `herdrel-chat-show-tool-output` to
 show tool inputs or outputs, and see
 [Architecture](architecture.md) for the backend contract.
