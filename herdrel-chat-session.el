@@ -105,18 +105,24 @@ pasting, so this should stay well above that limit."
   :type 'number
   :group 'herdrel)
 
-(defcustom herdrel-chat-new-kill-old-buffer t
-  "When non-nil, `/new' kills the previous chat buffer after launch.
-Set this to nil to keep the old chat buffer open."
+(defcustom herdrel-chat-kill-old-buffer t
+  "When non-nil, switching sessions kills the previous chat buffer.
+This applies to `/new', `herdrel-agent-new', `herdrel-agent-resume',
+`herdrel-agent-resume-last' and related session switches started from a
+chat buffer.  Set this to nil to keep the old chat buffer open."
   :type 'boolean
   :group 'herdrel)
 
-(defcustom herdrel-chat-new-kill-old-terminal nil
-  "When non-nil, `/new' terminates the previous Core terminal.
-After the sibling session opens, `herdrel-kill-terminal' ends the old
-program; nil (the default) leaves the old terminal/session running."
+(defcustom herdrel-chat-kill-old-terminal nil
+  "When non-nil, switching sessions terminates the previous Core terminal.
+After the new or resumed session opens, `herdrel-kill-terminal' ends the
+old Chat buffer's terminal.  nil (the default) leaves the old
+terminal/session running."
   :type 'boolean
   :group 'herdrel)
+
+(defvar herdrel-chat--defer-session-cleanup nil
+  "Non-nil while a caller handles previous-chat cleanup itself.")
 
 (cl-defstruct (herdrel-chat--session
                (:constructor herdrel-chat--make-session)
