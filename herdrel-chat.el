@@ -427,7 +427,7 @@ before the property was attached."
       (user-error "Move point to a checkbox line")))))
 
 (defun herdrel-chat-ctrl-c-ctrl-c ()
-  "Run the C-c C-c context action for a chat buffer.
+  "Run the context action for the send key in a chat buffer.
 On a blocked choice line, toggle that choice like `herdrel-chat-space';
 otherwise send the current input with `herdrel-chat-send'."
   (interactive)
