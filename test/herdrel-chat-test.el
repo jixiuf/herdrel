@@ -991,7 +991,8 @@
   (let* ((buffer (generate-new-buffer " *herdrel-chat-new*"))
          (session (herdrel-chat-test--make-session
                    "t7" :machine "devbox" :cwd "/srv/app"))
-         (calls nil))
+         (calls nil)
+         (killed nil))
     (unwind-protect
         (with-current-buffer buffer
           (herdrel-chat-mode)
@@ -1011,10 +1012,13 @@
                     ((symbol-function 'herdrel-agent-new)
                      (lambda (&rest args)
                        (push args calls)
-                       "t8")))
+                       "t8"))
+                    ((symbol-function 'herdrel-kill-terminal)
+                     (lambda (address) (push address killed))))
             (herdrel-chat-send))
           (should (equal (nreverse calls)
                          '(("test" "devbox" "/srv/app" "ops"))))
+          (should-not killed)
           (should (equal (herdrel-chat--input-text) ""))
           (should-not (herdrel-chat--session-sending session)))
       (kill-buffer buffer))))
@@ -1077,6 +1081,34 @@
       (set-buffer original)
       (when (buffer-live-p old) (kill-buffer old))
       (when (buffer-live-p new) (kill-buffer new)))))
+
+(ert-deftest herdrel-chat-slash-new-can-kill-old-terminal ()
+  "Setting `herdrel-chat-new-kill-old-terminal' terminates the old terminal."
+  (let* ((buffer (generate-new-buffer " *herdrel-chat-new-kill-term*"))
+         (herdrel-chat-new-kill-old-buffer nil)
+         (herdrel-chat-new-kill-old-terminal t)
+         (session (herdrel-chat-test--make-session "t7"))
+         (killed nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (setq-local herdrel-chat--session session)
+          (setq-local herdrel-chat--address "t7")
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--view-register buffer session)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "/new")
+          (cl-letf (((symbol-function 'herdrel-terminals)
+                     (lambda (&rest args)
+                       (when (equal (plist-get args :address) "t7")
+                         (list (list :address "t7" :state "live")))))
+                    ((symbol-function 'herdrel-agent-new)
+                     (lambda (&rest _args) "t8"))
+                    ((symbol-function 'herdrel-kill-terminal)
+                     (lambda (address) (push address killed))))
+            (herdrel-chat-send))
+          (should (equal killed '("t7"))))
+      (kill-buffer buffer))))
 
 (ert-deftest herdrel-chat-slash-new-restores-input-on-error ()
   "A failed /new restores the input for retry."

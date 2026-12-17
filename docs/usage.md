@@ -120,7 +120,9 @@ session with the same backend, machine, working directory and logical
 group, and opens its chat view.  By default `/new` kills the previous
 chat buffer so the experience matches starting a fresh session;
 set `herdrel-chat-new-kill-old-buffer` to `nil` to keep the old chat
-buffer.  The old Core terminal/session itself is not terminated.
+buffer.  The old Core terminal/session is left running unless
+`herdrel-chat-new-kill-old-terminal` is set to non-nil, which invokes
+`herdrel-kill-terminal` on it after the sibling session opens.
 Blocked questions render as Org checkboxes and support multiple
 selections or a free-text answer; answered questions stay in the
 transcript as read-only checked checkboxes with any free-text answer.
