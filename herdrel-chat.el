@@ -22,6 +22,8 @@
 
 (declare-function herdrel-agent-new "herdrel-agent-commands"
                   (backend &optional machine cwd group name task))
+(declare-function herdrel-agent-resume "herdrel-agent-commands"
+                  (backend &optional machine cwd all-workspaces))
 
 (defface herdrel-chat-prompt
   '((t :inherit font-lock-keyword-face))
@@ -674,6 +676,7 @@ kill ring and return nil."
     (define-key map (kbd "SPC") #'herdrel-chat-space)
     (define-key map (kbd "RET") #'herdrel-chat-return)
     (define-key map (kbd "C-c C-c") #'herdrel-chat-ctrl-c-ctrl-c)
+    (define-key map (kbd "C-c C-s") #'herdrel-agent-resume)
     (define-key map (kbd "C-c C-k") #'herdrel-chat-clear-input)
     (define-key map [remap revert-buffer] #'herdrel-chat-refresh)
     map)
@@ -887,7 +890,8 @@ sending text to the current session."
 (defun herdrel-chat-open-terminal (address &optional backend)
   "Open or reuse the chat buffer for terminal ADDRESS.
 Optional BACKEND selects a registered backend instead of matching the
-terminal record.  Return the chat buffer."
+terminal record.  Display placement honors `herdrel-open-terminal-display'
+and `display-buffer-alist'.  Return the chat buffer."
   (require 'herdrel-agent-backends)
   (herdrel-ensure-connected)
   (let ((record (car (herdrel-terminals :address address))))
@@ -920,7 +924,7 @@ terminal record.  Return the chat buffer."
           (herdrel-chat--view-init buffer))
         (herdrel-chat--view-register buffer session)
         (herdrel-chat--view-update buffer session))
-      (pop-to-buffer buffer)
+      (herdrel--display-buffer buffer)
       (herdrel-chat--session-refresh session)
       buffer)))
 (provide 'herdrel-chat)
