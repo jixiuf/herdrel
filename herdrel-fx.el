@@ -329,17 +329,23 @@ Each session plist has :id, :pid, :title, :state, :model,
                 :updated (herdrel-fx--int session :updated_at_ms)))))))
 
 (defun herdrel-fx-parse-saved-response (out)
-  "Parse `fx sessions --all --json' output OUT into a response plist.
-Return a plist with :ok t and saved sessions in :sessions, or nil when
-OUT is not a sessions object."
+  "Parse `fx sessions --json' output OUT into a response plist.
+Return a plist with :ok t, saved sessions in :sessions, and pagination
+fields :has-more and :next-cursor, or nil when OUT is not a sessions
+object."
   (let* ((obj (herdrel-fx--first-object out))
          (kind (and (listp obj) (plist-get obj :kind)))
-         (sessions (and (listp obj) (plist-get obj :sessions))))
+         (sessions (and (listp obj) (plist-get obj :sessions)))
+         (cursor (and (listp obj) (plist-get obj :next_cursor))))
     (when (and (listp obj)
                (member kind '("sessions" "saved_sessions"))
                (listp sessions))
       (list :ok t
-            :sessions (delq nil (mapcar #'herdrel-fx--saved-session sessions))))))
+            :sessions (delq nil (mapcar #'herdrel-fx--saved-session sessions))
+            :has-more (eq (plist-get obj :has_more) t)
+            :next-cursor (and (stringp cursor)
+                              (not (string-empty-p cursor))
+                              cursor)))))
 
 (defun herdrel-fx--dir-related-p (dir other)
   "Return non-nil when normalized DIR and OTHER are equal or nested."

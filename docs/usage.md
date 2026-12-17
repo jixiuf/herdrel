@@ -90,7 +90,10 @@ commands stay agent-neutral.
   workspaces on that machine.  Choosing a live session opens its
   existing terminal instead of launching a duplicate; choosing a saved
   session launches the backend's resume command in that session's
-  directory and then opens chat.
+  directory and then opens chat.  Saved sessions come from the agent's
+  own persisted session store (for fx, `fx sessions`), not from Herdr
+  Core's finished-terminal history; fx cursor pagination is followed
+  until every page is collected.
 - **`M-x herdrel-agent-resume-last`** resumes the most recent session
   for the current directory without opening the picker.
 

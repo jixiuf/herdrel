@@ -350,6 +350,15 @@ error string when parsing output failed."
             (> (or (plist-get a :updated) 0)
                (or (plist-get b :updated) 0))))))
 
+(defun herdrel-agent-fx--sessions-command (scope cursor)
+  "Return an fx saved-session list command for SCOPE and CURSOR."
+  (format "fx sessions%s --json --limit 100%s"
+          scope
+          (if (stringp cursor)
+              (format " --cursor %s"
+                      (herdrel-agent-backend-shell-quote cursor))
+            "")))
+
 (defun herdrel-agent-fx--sessions-error (result)
   "Return an error message for fx sessions RESULT, or nil when usable."
   (cond
@@ -364,15 +373,46 @@ error string when parsing output failed."
     "fx sessions output not recognized")
    (t nil)))
 
+(defun herdrel-agent-fx--collect-saved (ctx scope cursor seen saved callback)
+  "Collect every saved fx session page for CTX, SCOPE and CURSOR.
+SEEN is a hash of already-used cursors, SAVED accumulates session
+records, and CALLBACK receives all saved records or an error plist."
+  (herdrel-agent-backend-exec-login
+   ctx (herdrel-agent-fx--sessions-command scope cursor)
+   (lambda (saved-result)
+     (let ((problem (herdrel-agent-fx--sessions-error saved-result)))
+       (if problem
+           (funcall callback (list :error problem))
+         (let* ((response
+                 (herdrel-fx-parse-saved-response
+                  (plist-get saved-result :stdout)))
+                (all (append saved (plist-get response :sessions)))
+                (next (plist-get response :next-cursor)))
+           (cond
+            ((not (plist-get response :has-more))
+             (funcall callback (list :ok t :sessions all)))
+            ((not next)
+             (funcall callback
+                      (list :error
+                            "fx sessions pagination is missing next_cursor")))
+            ((gethash next seen)
+             (funcall callback
+                      (list :error
+                            "fx sessions pagination returned a repeated cursor")))
+            (t
+             (puthash next t seen)
+             (herdrel-agent-fx--collect-saved
+              ctx scope next seen all callback)))))))))
+
 (defun herdrel-agent-fx--list-sessions (ctx callback)
   "List fx sessions for CTX and call CALLBACK with a response plist.
 CTX controls the workspace scope: without `:all-workspaces', run in
-`:cwd' so fx lists the current workspace; with it, pass --all.  The
-saved session list is required; live session discovery is best effort."
+`:cwd' so fx lists the current workspace; with it, pass --all.  Saved
+sessions are fetched across every cursor page.  The saved session list
+is required; live session discovery is best effort."
   (let* ((machine (plist-get ctx :machine))
          (scope (if (plist-get ctx :all-workspaces) " --all" ""))
-         (live-command (format "fx sessions --live%s --json" scope))
-         (saved-command (format "fx sessions%s --json --limit 100" scope)))
+         (live-command (format "fx sessions --live%s --json" scope)))
     (herdrel-agent-backend-exec-login
      ctx live-command
      (lambda (live-result)
@@ -380,21 +420,19 @@ saved session list is required; live session discovery is best effort."
                         (eql (plist-get live-result :code) 0)
                         (herdrel-fx-parse-live
                          (plist-get live-result :stdout)))))
-         (herdrel-agent-backend-exec-login
-          ctx saved-command
+         (herdrel-agent-fx--collect-saved
+          ctx scope nil (make-hash-table :test #'equal) nil
           (lambda (saved-result)
-            (let ((problem (herdrel-agent-fx--sessions-error saved-result)))
-              (if problem
-                  (funcall callback (list :error problem))
-                (let* ((saved-resp
-                        (herdrel-fx-parse-saved-response
-                         (plist-get saved-result :stdout)))
-                       (sessions (herdrel-agent-fx--merge-sessions
-                                  machine
-                                  (plist-get saved-resp :sessions)
-                                  live)))
-                  (funcall callback
-                           (list :ok t :sessions sessions))))))))))))
+            (if (plist-get saved-result :error)
+                (funcall callback
+                         (list :error (plist-get saved-result :error)))
+              (funcall callback
+                       (list :ok t
+                             :sessions
+                             (herdrel-agent-fx--merge-sessions
+                              machine
+                              (plist-get saved-result :sessions)
+                              live)))))))))))
 
 (defun herdrel-agent-fx--new-command (_ctx opts)
   "Return the command plist starting a new fx session with OPTS."
