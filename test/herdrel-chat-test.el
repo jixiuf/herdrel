@@ -185,6 +185,24 @@
             (should (string-match-p "^print('ok')$" text))))
       (kill-buffer buffer))))
 
+(ert-deftest herdrel-chat-heading-summaries-show-content ()
+  "User and assistant headings show the first meaningful content line."
+  (let ((buffer (generate-new-buffer " *herdrel-chat-headings*"))
+        (items (list (list :id "u1" :kind 'user :turn 1
+                           :text "\n  Fix the parser\nand rerun tests")
+                     (list :id "a1" :kind 'agent :turn 1
+                           :text "\n```sh\nmake test\n```\nDone"))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (herdrel-chat-mode)
+          (herdrel-chat--view-init buffer)
+          (herdrel-chat--render-items buffer items)
+          (let ((text (buffer-string)))
+            (should (string-match-p "^\\* You: Fix the parser$" text))
+            (should (string-match-p "^\\*\\* Assistant: make test$" text))
+            (should-not (string-match-p "^\\* You$" text))))
+      (kill-buffer buffer))))
+
 (ert-deftest herdrel-chat-tool-heading-and-default-fold ()
   "Tool headings show the command and tool subtrees start folded."
   (let ((buffer (generate-new-buffer " *herdrel-chat-tool-fold*"))
@@ -446,9 +464,9 @@
           (herdrel-chat--view-init buffer)
           (herdrel-chat--render-items buffer items)
           (let ((text (buffer-string)))
-            (should (string-match-p "^\* You$" text))
+            (should (string-match-p "^\\* You: run the tests$" text))
             (should (string-match-p "^run the tests$" text))
-            (should (string-match-p "^\\*\\* Assistant$" text))
+            (should (string-match-p "^\\*\\* Assistant: const x: number = 1;$" text))
             (should (string-match-p "^#\\+begin_src typescript$" text))
             (should (string-match-p "^const x: number = 1;$" text))
             (should (string-match-p "^#\\+end_src$" text))

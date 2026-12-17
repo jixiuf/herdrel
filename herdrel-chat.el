@@ -65,6 +65,22 @@
       (replace-regexp-in-string "[\r\n]+" " " (string-trim text) t t)
     ""))
 
+(defun herdrel-chat--heading-summary (text)
+  "Return a single heading line summarizing TEXT, or nil.
+Skip blank lines and Markdown code fences; fall back to the first
+nonempty line when TEXT contains only fenced content."
+  (when (stringp text)
+    (let ((fallback nil))
+      (catch 'found
+        (dolist (line (split-string (replace-regexp-in-string "\r" "" text)
+                                    "\n"))
+          (let ((clean (string-trim line)))
+            (unless (string-empty-p clean)
+              (unless fallback (setq fallback clean))
+              (unless (string-match-p "\\`\\(?:```\\|~~~\\)" clean)
+                (throw 'found (herdrel-chat--single-line clean))))))
+        fallback))))
+
 (defun herdrel-chat--insert-heading (title id)
   "Insert Org heading TITLE tagged with chat item ID."
   (insert (propertize title 'herdrel-chat-item id) "\n"))
@@ -85,7 +101,12 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
         (id (plist-get item :id)))
     (pcase kind
       ('user
-       (herdrel-chat--insert-heading (if turn-start "* You" "** You") id)
+       (let ((summary (herdrel-chat--heading-summary (plist-get item :text))))
+         (herdrel-chat--insert-heading
+          (format "%s You%s"
+                  (if turn-start "*" "**")
+                  (if summary (concat ": " summary) ""))
+          id))
        (herdrel-chat--insert-markdown (plist-get item :text)
                                       (if turn-start 2 3))
        (let ((images (or (plist-get item :images) 0)))
@@ -94,8 +115,12 @@ TURN-START non-nil means ITEM begins a turn and gets a top-level heading."
                            images (if (= images 1) "" "s")))))
        (insert "\n"))
       ('agent
-       (herdrel-chat--insert-heading
-        (if turn-start "* Assistant" "** Assistant") id)
+       (let ((summary (herdrel-chat--heading-summary (plist-get item :text))))
+         (herdrel-chat--insert-heading
+          (format "%s Assistant%s"
+                  (if turn-start "*" "**")
+                  (if summary (concat ": " summary) ""))
+          id))
        (herdrel-chat--insert-markdown (plist-get item :text)
                                       (if turn-start 2 3))
        (insert "\n"))
