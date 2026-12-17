@@ -54,6 +54,34 @@ User rules in `display-buffer-alist' always take precedence.
                  (const :tag "Standard pop-to-buffer" default))
   :group 'herdrel)
 
+(defun herdrel--display-placement (display-action)
+  "Return the `pop-to-buffer' placement action for DISPLAY-ACTION.
+DISPLAY-ACTION takes precedence; otherwise derive it from
+`herdrel-open-terminal-display' while leaving user rules in
+`display-buffer-alist' in control."
+  (or display-action
+      (unless (eq herdrel-open-terminal-display 'default)
+        '((display-buffer-reuse-window
+           display-buffer-same-window
+           display-buffer-use-some-window)
+          (reusable-frames . visible)))))
+
+(defun herdrel--display-buffer (buffer &optional display-action)
+  "Display BUFFER respecting `display-buffer-alist' and Herdrel placement.
+Optional DISPLAY-ACTION overrides `herdrel-open-terminal-display' for this
+call.  Return the selected window."
+  (let* ((already-visible (get-buffer-window buffer t))
+         (action (herdrel--display-placement display-action))
+         (win (progn
+                (pop-to-buffer buffer action)
+                (selected-window))))
+    (when (and (eq herdrel-open-terminal-display 'fullscreen)
+               (not already-visible) (null display-action)
+               (window-live-p win) (eq (window-buffer win) buffer)
+               (not (window-parameter win 'window-side)))
+      (delete-other-windows win))
+    win))
+
 (cl-defun herdrel-open-terminal (address &key observe resumed display-action)
   "Open or attach to Core terminal ADDRESS and display via `pop-to-buffer'.
 OBSERVE attaches read-only without sizing; RESUMED joins passively without
@@ -61,7 +89,6 @@ claiming size control; DISPLAY-ACTION overrides `herdrel-open-terminal-display'.
 Returns the terminal buffer."
   (herdrel-ensure-connected)
   (let* ((existing (herdrel--live-buffer address))
-         (already-visible (and existing (get-buffer-window existing t)))
          (reuse (and existing
                      (buffer-local-value 'herdrel-vt--channel existing)
                      (eq (buffer-local-value 'herdrel-vt--conn existing) herdrel--conn)
@@ -77,21 +104,8 @@ Returns the terminal buffer."
                   (puthash address new-buf herdrel--buffers)
                   (with-current-buffer new-buf
                     (add-hook 'kill-buffer-hook #'herdrel--on-terminal-buffer-kill nil t))
-                  new-buf)))
-         (action (or display-action
-                     (unless (eq herdrel-open-terminal-display 'default)
-                       '((display-buffer-reuse-window
-                          display-buffer-same-window
-                          display-buffer-use-some-window)
-                         (reusable-frames . visible)))))
-         (win (progn
-                (pop-to-buffer buf action)
-                (selected-window))))
-    (when (and (eq herdrel-open-terminal-display 'fullscreen)
-               (not already-visible) (null display-action)
-               (window-live-p win) (eq (window-buffer win) buf)
-               (not (window-parameter win 'window-side)))
-      (delete-other-windows win))
+                  new-buf))))
+    (herdrel--display-buffer buf display-action)
     (unless observe
       (herdrel-vt-sync-focus buf)
       (herdrel-maybe-mark-seen address))

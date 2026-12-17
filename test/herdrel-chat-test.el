@@ -986,6 +986,37 @@
           (kill-buffer buffer)))
       (should-error (herdrel-chat-open-terminal "t8") :type 'user-error))))
 
+(ert-deftest herdrel-chat-open-honors-display-setting ()
+  "Chat views honor `herdrel-open-terminal-display' when opened."
+  (let ((record '(:address "t7" :state "live"
+                  :foreground (:name "fx" :cwd "/work" :pid 12)))
+        (actions nil))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-terminals)
+               (lambda (&rest _args) (list record)))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (buffer &optional action)
+                 (push action actions)
+                 buffer))
+              ((symbol-function 'herdrel-chat--session-refresh)
+               (lambda (_session &optional _delay) nil))
+              ((symbol-function 'herdrel-chat--session-force-refresh)
+               (lambda (_session) nil)))
+      (let ((herdrel-open-terminal-display 'default))
+        (let ((buffer (herdrel-chat-open-terminal "t7")))
+          (unwind-protect
+              (should (null (car actions)))
+            (kill-buffer buffer))))
+      (let ((herdrel-open-terminal-display 'same-window))
+        (let ((buffer (herdrel-chat-open-terminal "t7")))
+          (unwind-protect
+              (should (equal (car actions)
+                             '((display-buffer-reuse-window
+                                display-buffer-same-window
+                                display-buffer-use-some-window)
+                               (reusable-frames . visible))))
+            (kill-buffer buffer)))))))
+
 (ert-deftest herdrel-chat-slash-new-starts-sibling-session ()
   "Sending /new starts a sibling session with the same context."
   (let* ((buffer (generate-new-buffer " *herdrel-chat-new*"))
