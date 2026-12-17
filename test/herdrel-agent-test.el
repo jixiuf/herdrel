@@ -28,6 +28,9 @@
                                             herdrel-agent-test--dir))
     (buffer-string)))
 
+(defvar herdrel-agent-test--last-list-ctx nil
+  "Context passed to the fake backend's list-sessions call.")
+
 (defconst herdrel-agent-test--spec
   (list :label "Fake Agent"
         :capabilities '(:new t :resume t :resume-last t :list-sessions t)
@@ -40,7 +43,8 @@
                                         (plist-get session :id))))
         :resume-last-command (lambda (_ctx)
                                (list :line "fake-agent --resume last"))
-        :list-sessions (lambda (_ctx callback)
+        :list-sessions (lambda (ctx callback)
+                         (setq herdrel-agent-test--last-list-ctx ctx)
                          (funcall callback
                                   (list :ok t
                                         :sessions
@@ -272,6 +276,40 @@
           (should (equal (plist-get args :line)
                          "fake-agent --resume s1")))))))
 
+(ert-deftest herdrel-agent-resume-reader-defaults-to-current-workspace ()
+  "Resume defaults to the current directory and C-u lists all workspaces."
+  (herdrel-agent-test--with-fake-backend
+    (with-temp-buffer
+      (let ((default-directory "/repo/")
+            (herdrel-run-inherit-machine t))
+        (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                  ((symbol-function 'herdrel-agent-read-backend)
+                   (lambda (_capability) "fake"))
+                  ((symbol-function 'herdrel-read-machine)
+                   (lambda (&rest _args) (error "Unexpected machine prompt")))
+                  ((symbol-function 'herdrel-read-command)
+                   (lambda (&rest _args) (error "Unexpected command prompt"))))
+          (let ((current-prefix-arg nil))
+            (should (equal (herdrel-agent--read-resume-args)
+                           '("fake" nil "/repo/" nil))))
+          (let ((current-prefix-arg '(4)))
+            (should (equal (herdrel-agent--read-resume-args)
+                           '("fake" nil nil t)))))))))
+
+(ert-deftest herdrel-agent-resume-passes-scope-context ()
+  "Resume passes cwd and all-workspaces scope to the backend."
+  (herdrel-agent-test--with-fake-backend
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'completing-read) (lambda (&rest _args) nil)))
+      (herdrel-agent-resume "fake" "box" "/repo" nil)
+      (should (equal (plist-get herdrel-agent-test--last-list-ctx :machine) "box"))
+      (should (equal (plist-get herdrel-agent-test--last-list-ctx :cwd) "/repo"))
+      (should-not (plist-get herdrel-agent-test--last-list-ctx :all-workspaces))
+      (herdrel-agent-resume "fake" "box" "/repo" t)
+      (should (equal (plist-get herdrel-agent-test--last-list-ctx :machine) "box"))
+      (should-not (plist-get herdrel-agent-test--last-list-ctx :cwd))
+      (should (plist-get herdrel-agent-test--last-list-ctx :all-workspaces)))))
+
 (ert-deftest herdrel-agent-resume-command-selects-latest-session ()
   "The resume command lists sessions and launches the selected one."
   (herdrel-agent-test--with-fake-backend
@@ -382,24 +420,32 @@
           (should-not (plist-get older :live)))))))
 
 (ert-deftest herdrel-fx-list-sessions-runs-live-and-saved ()
-  "fx session listing queries live and saved sessions and merges them."
-  (let ((commands nil)
-        (result nil))
-    (cl-letf (((symbol-function 'herdrel-agent-backend-exec-login)
-               (lambda (_ctx command callback &rest _)
-                 (push command commands)
-                 (funcall callback
-                          (list
-                           :code 0
-                           :stdout (if (string-match-p "--live" command)
-                                       (herdrel-agent-test--fixture "fx-live.json")
-                                     (herdrel-agent-test--fixture "fx-sessions.json"))
-                           :stderr "")))))
+  "fx session listing honors workspace scope and merges live plus saved."
+  (let* ((commands nil)
+         (result nil)
+         (exec (lambda (_ctx command callback &rest _)
+                (push command commands)
+                (funcall callback
+                         (list
+                          :code 0
+                          :stdout (if (string-match-p "--live" command)
+                                      (herdrel-agent-test--fixture "fx-live.json")
+                                    (herdrel-agent-test--fixture "fx-sessions.json"))
+                          :stderr "")))))
+    (cl-letf (((symbol-function 'herdrel-agent-backend-exec-login) exec))
       (herdrel-agent-fx--list-sessions
-       (list :machine "box")
+       (list :machine "box" :cwd "/repo")
        (lambda (value) (setq result value)))
       (should (plist-get result :ok))
       (should (= (length (plist-get result :sessions)) 2))
+      (should (equal (nreverse commands)
+                     '("fx sessions --live --json"
+                       "fx sessions --json --limit 100")))
+      (setq commands nil)
+      (herdrel-agent-fx--list-sessions
+       (list :machine "box" :all-workspaces t)
+       (lambda (value) (setq result value)))
+      (should (plist-get result :ok))
       (should (equal (nreverse commands)
                      '("fx sessions --live --all --json"
                        "fx sessions --all --json --limit 100"))))))

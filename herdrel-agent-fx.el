@@ -366,10 +366,13 @@ error string when parsing output failed."
 
 (defun herdrel-agent-fx--list-sessions (ctx callback)
   "List fx sessions for CTX and call CALLBACK with a response plist.
-The saved session list is required; live session discovery is best effort."
+CTX controls the workspace scope: without `:all-workspaces', run in
+`:cwd' so fx lists the current workspace; with it, pass --all.  The
+saved session list is required; live session discovery is best effort."
   (let* ((machine (plist-get ctx :machine))
-         (live-command "fx sessions --live --all --json")
-         (saved-command "fx sessions --all --json --limit 100"))
+         (scope (if (plist-get ctx :all-workspaces) " --all" ""))
+         (live-command (format "fx sessions --live%s --json" scope))
+         (saved-command (format "fx sessions%s --json --limit 100" scope)))
     (herdrel-agent-backend-exec-login
      ctx live-command
      (lambda (live-result)

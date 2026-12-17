@@ -85,7 +85,9 @@ commands stay agent-neutral.
   to `nil` to open the terminal view instead.  If chat cannot attach,
   the terminal view is opened as a fallback.
 - **`M-x herdrel-agent-resume`** (`C-c h O`) lists saved and live
-  sessions on the selected machine.  Choosing a live session opens its
+  sessions in the current workspace directory on the selected machine,
+  like fx's `/resume` picker.  With `C-u` it lists sessions from all
+  workspaces on that machine.  Choosing a live session opens its
   existing terminal instead of launching a duplicate; choosing a saved
   session launches the backend's resume command in that session's
   directory and then opens chat.

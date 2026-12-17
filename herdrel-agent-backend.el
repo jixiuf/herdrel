@@ -34,8 +34,9 @@ ON-ERROR ON-TIMEOUT); :keys receives (CTX KEYS ON-SUCCESS ON-ERROR
 ON-TIMEOUT).  :prompt receives (CTX RECORD) and returns a structured
 blocked prompt plist or nil.  :answer receives (CTX ANSWER ON-SUCCESS
 ON-ERROR ON-TIMEOUT), where ANSWER has :prompt, :selected numbers and
-:text.  :list-sessions receives (CTX CALLBACK) and calls CALLBACK
-with a plist (:ok t :sessions SESSIONS) or (:error TEXT); each session plist has
+:text.  :list-sessions receives (CTX CALLBACK), where CTX may carry :cwd and
+:all-workspaces for workspace scoping, and calls CALLBACK with a plist
+`(:ok t :sessions SESSIONS)' or `(:error TEXT)'; each session plist has
 :backend, :id, :title, :machine, :cwd, :updated, :state (`saved' or
 `live'), :live, optional :pid and :terminal, and an opaque :ref.
 :new-command receives (CTX OPTS), :resume-command receives (CTX SESSION)
