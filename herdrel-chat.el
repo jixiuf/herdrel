@@ -232,15 +232,21 @@ FIRST-P is non-nil when ITEM is the first transcript item."
     (save-excursion
       (goto-char marker)
       (when (looking-at-p "^\\*+ ")
-        (let ((from (line-end-position))
-              (modified (buffer-modified-p)))
-          (when (< from end)
+        (let* ((from (line-end-position))
+               ;; Keep the newline before END visible so the following
+               ;; heading or prompt stays on its own line when folded.
+               (to (if (and (> end (point-min))
+                            (eq (char-after (1- end)) ?\n))
+                       (1- end)
+                     end))
+               (modified (buffer-modified-p)))
+          (when (< from to)
             (let ((inhibit-read-only t)
                   (buffer-undo-list t))
               (condition-case nil
                   (if (fboundp 'org-fold-region)
-                      (org-fold-region from end t 'outline)
-                    (put-text-property from end 'invisible 'outline))
+                      (org-fold-region from to t 'outline)
+                    (put-text-property from to 'invisible 'outline))
                 (error nil))
               (set-buffer-modified-p modified))))))))
 
