@@ -131,7 +131,7 @@
         (items (list (list :id "u1" :kind 'user :text "ask" :turn 1)
                      (list :id "q1" :kind 'question :title "Question"
                            :prompt "Which environment?"
-                           :options '((:number 1 :label "staging")
+                           :options '((:number 1 :label "staging" :description "Staging server")
                                       (:number 2 :label "production")
                                       (:number 3 :label "qa"))
                            :selected '(1 3)
@@ -150,13 +150,13 @@
           (let ((text (buffer-string)))
             (should (string-match-p
                      "^\\*\\*\\* Question: Which environment\\?$" text))
-            (should (string-match-p "^- \\[X\\] \\[1\\] staging$" text))
+            (should (string-match-p "^- \\[X\\] \\[1\\] staging — Staging server$" text))
             (should (string-match-p "^- \\[ \\] \\[2\\] production$" text))
             (should (string-match-p "^- \\[X\\] \\[3\\] qa$" text))
             (should (string-match-p "^Answer: my custom env$" text)))
           ;; Answered choices are display-only, not interactive checkboxes.
           (goto-char (point-min))
-          (should (re-search-forward "^- \\[X\\] \\[1\\] staging$" nil t))
+          (should (re-search-forward "^- \\[X\\] \\[1\\] staging — Staging server$" nil t))
           (should (eq (key-binding (kbd "SPC")) #'herdrel-chat-space)))
       (kill-buffer buffer))))
 
@@ -996,7 +996,7 @@
           (should (string-match-p "send: verifying" header-line-format))
           (should fetch-calls)
           (funcall (pop fetch-calls)
-                   (list :ok t :session-id "s1" :state "idle" :history-len 1
+                   (list :ok t :session-id "s1" :state "idle"
                          :items initial-items))
           (should (equal (herdrel-chat--input-text) "ambiguous text"))
           (should-not (herdrel-chat--session-sending session))
@@ -1013,7 +1013,7 @@
                       'verifying))
           (should fetch-calls)
           (funcall (pop fetch-calls)
-                   (list :ok t :session-id "s1" :state "idle" :history-len 2
+                   (list :ok t :session-id "s1" :state "idle"
                          :items (append initial-items
                                         (list (list :id "u2" :kind 'user
                                                     :text "confirmed text")
@@ -1030,7 +1030,7 @@
           (should (string-match-p "send: pending" header-line-format))
           (herdrel-chat-test--complete-fetch
            session
-           (list :ok t :session-id "s1" :state "idle" :history-len 3
+           (list :ok t :session-id "s1" :state "idle"
                  :items (append initial-items
                                 (list (list :id "u2" :kind 'user
                                             :text "confirmed text")
@@ -1070,7 +1070,7 @@
                  :match (lambda (rec) (equal (plist-get rec :address) address))
                  :fetch (lambda (_ctx cb)
                           (funcall cb (list :ok t :state "idle"
-                                            :items nil :history-len 0)))
+                                            :items nil)))
                  :open (lambda (ctx) (push (list :open (plist-get ctx :address))
                                            events))
                  :close (lambda (ctx) (push (list :close (plist-get ctx :address))
@@ -1112,7 +1112,7 @@
                                          :session-id "fake-1"
                                          :state (plist-get state :state)
                                          :model "fake-model"
-                                         :history-len (length (plist-get state :items))
+                                        
                                          :items (plist-get state :items))))
                  :live (lambda (_ctx cb)
                          (setq live-calls (1+ live-calls))
@@ -1125,7 +1125,7 @@
                  :on-core-event (lambda (_ctx event)
                                   (when (equal (plist-get event :type) "status")
                                     (list :refresh t)))
-                 :capabilities '(:streaming t :live-poll t :event-driven t))))
+                 :capabilities '(:live-poll t))))
       (herdrel-chat-backend-register "fake-agent" spec)
       (unwind-protect
           (progn
@@ -1304,12 +1304,12 @@
           (setq-local herdrel-chat--session session)
           (herdrel-chat--view-init buffer)
           (herdrel-chat--view-register buffer session)
-          ;; history-len equals the live turn number in fx; live must
-          ;; still be shown while the session is active.
+          ;; The live turn number equals the committed turn count in fx;
+          ;; live must still be shown while the session is active.
           (herdrel-chat-test--complete-fetch
            session
            (list :ok t :session-id "s1" :state "working"
-                 :history-len 3 :items finished))
+                 :items finished))
           (setf (herdrel-chat--session-live-turn session) 3
                 (herdrel-chat--session-live-items session) live
                 (herdrel-chat--session-items session)
@@ -1320,7 +1320,7 @@
           (herdrel-chat-test--complete-fetch
            session
            (list :ok t :session-id "s1" :state "idle"
-                 :history-len 3 :items finished))
+                 :items finished))
           (should (string-match-p "Half final" (buffer-string)))
           (should (equal (herdrel-chat--session-finished-turn session) 3))
           (should-not (herdrel-chat--session-fresh-p session))
@@ -1330,7 +1330,7 @@
           (herdrel-chat-test--complete-fetch
            session
            (list :ok t :session-id "s1" :state "idle"
-                 :history-len 4 :items final))
+                 :items final))
           (should (string-match-p "Final answer\\." (buffer-string)))
           (should-not (string-match-p "Half final" (buffer-string)))
           (should-not (herdrel-chat--session-finished-turn session))
@@ -1341,7 +1341,7 @@
           (herdrel-chat-test--complete-fetch
            session
            (list :ok t :session-id "s1" :state "idle"
-                 :history-len 4 :items final))
+                 :items final))
           (should (herdrel-chat--session-stale session))
           (should-not (herdrel-chat--session-verify-needed session))
           (should (timerp (herdrel-chat--session-debounce-timer session)))
@@ -1350,7 +1350,7 @@
           (herdrel-chat-test--complete-fetch
            session
            (list :ok t :session-id "s1" :state "idle"
-                 :history-len 4 :items final))
+                 :items final))
           (should (herdrel-chat--session-fresh-p session)))
       (herdrel-chat--session-cancel-all-timers session)
       (remhash address herdrel-chat--session-table)

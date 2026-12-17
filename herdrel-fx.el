@@ -292,6 +292,7 @@ url, pattern and cmd; fall back to NAME."
                 :state (or (herdrel-fx--str session :state) "")
                 :model (and model (not (string-empty-p model)) model)
                 :workspace-root (herdrel-fx--str session :workspace_root)
+                :updated (herdrel-fx--int session :updated_at_ms)
                 :agents (herdrel-fx--subagents (plist-get session :agents))))))))
 
 (defun herdrel-fx-parse-live-response (out)
@@ -462,7 +463,6 @@ ARGV may be a vector or a list."
            (raw (or (herdrel-fx--str result :output)
                     (herdrel-fx--str result :preview))))
       (list :id id
-            :status (herdrel-fx--str result :status)
             :output (herdrel-fx--tool-output-text raw)))))
 
 (defun herdrel-fx--step (step)
@@ -490,9 +490,7 @@ ARGV may be a vector or a list."
                                     :name name
                                     :arguments-json
                                     (herdrel-fx--str call :arguments_json)
-                                    :output (plist-get result :output)
-                                    :result-status
-                                    (plist-get result :status))))))
+                                    :output (plist-get result :output))))))
                       raw-calls)))))
         (list :assistant (herdrel-fx--str step :assistant)
               :calls calls)))))
@@ -631,8 +629,7 @@ an ask_user_question call or its arguments cannot be parsed."
                       :prompt prompt
                       :options options
                       :selected (car selection)
-                      :answer (cdr selection)
-                      :answered (and answer t))
+                      :answer (cdr selection))
                 items)
           (setq index (1+ index))))
       (nreverse items))))
@@ -841,7 +838,7 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
                                   :arguments-json (plist-get item :input)
                                   :output output)))))
                 (if (and questions (= (length questions) 1))
-                    (setcar cell (plist-put (car questions) :state 'done))
+                    (setcar cell (car questions))
                   (setcar cell updated))))))
         streaming-cell)
        (t streaming-cell)))))
@@ -859,7 +856,8 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
      (lambda (call cell)
        (when (gethash call settled)
          (let ((item (copy-sequence (car cell))))
-           (setcar cell (plist-put item :state 'done)))))
+           (when (eq (plist-get item :kind) 'tool)
+             (setcar cell (plist-put item :state 'done))))))
      tools)
     (let* ((all (herdrel-fx--cells-list (car state)))
            (count (length all)))
