@@ -386,6 +386,8 @@
          (sessions (plist-get response :sessions)))
     (should (plist-get response :ok))
     (should (= (length sessions) 2))
+    (should-not (plist-get response :has-more))
+    (should-not (plist-get response :next-cursor))
     (should (equal (plist-get (nth 0 sessions) :id) "WW_3BCVrqX5w"))
     (should (equal (plist-get (nth 0 sessions) :title) "Fix parser"))
     (should (equal (plist-get (nth 0 sessions) :workspace-root) "/work/repo"))
@@ -449,6 +451,43 @@
       (should (equal (nreverse commands)
                      '("fx sessions --live --all --json"
                        "fx sessions --all --json --limit 100"))))))
+
+(ert-deftest herdrel-fx-list-sessions-fetches-all-saved-pages ()
+  "Saved fx sessions are collected across cursor pages."
+  (let* ((commands nil)
+         (result nil)
+         (page1 (concat
+                 "{\"kind\":\"sessions\",\"count\":1,\"has_more\":true,"
+                 "\"next_cursor\":\"v1:2:abc\",\"sessions\":[{\"id\":\"one\","
+                 "\"title\":\"One\",\"workspace_root\":\"/repo\","
+                 "\"updated_at_ms\":2000,\"history_len\":2}]}"))
+         (page2 (concat
+                 "{\"kind\":\"sessions\",\"count\":1,"
+                 "\"sessions\":[{\"id\":\"two\",\"title\":\"Two\","
+                 "\"workspace_root\":\"/repo\","
+                 "\"updated_at_ms\":1000,\"history_len\":1}]}")))
+    (cl-letf (((symbol-function 'herdrel-agent-backend-exec-login)
+               (lambda (_ctx command callback &rest _)
+                 (push command commands)
+                 (funcall callback
+                          (list :code 0
+                                :stdout (cond
+                                         ((string-match-p "--live" command)
+                                          "{\"kind\":\"live_sessions\",\"count\":0,\"sessions\":[]}")
+                                         ((string-match-p "--cursor" command) page2)
+                                         (t page1))
+                                :stderr "")))))
+      (herdrel-agent-fx--list-sessions
+       (list :machine "box" :cwd "/repo")
+       (lambda (value) (setq result value)))
+      (should (plist-get result :ok))
+      (should (equal (mapcar (lambda (s) (plist-get s :id))
+                             (plist-get result :sessions))
+                     '("one" "two")))
+      (should (equal (nreverse commands)
+                     '("fx sessions --live --json"
+                       "fx sessions --json --limit 100"
+                       "fx sessions --json --limit 100 --cursor 'v1:2:abc'"))))))
 
 (ert-deftest herdrel-fx-launch-commands ()
   "fx backend builds new, resume and resume-last command plists."
