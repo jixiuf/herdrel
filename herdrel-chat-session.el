@@ -107,8 +107,14 @@ pasting, so this should stay well above that limit."
 
 (defcustom herdrel-chat-new-kill-old-buffer t
   "When non-nil, `/new' kills the previous chat buffer after launch.
-The old Core terminal/session itself is not terminated.  Set this to
-nil to keep the old chat buffer open."
+Set this to nil to keep the old chat buffer open."
+  :type 'boolean
+  :group 'herdrel)
+
+(defcustom herdrel-chat-new-kill-old-terminal nil
+  "When non-nil, `/new' terminates the previous Core terminal.
+After the sibling session opens, `herdrel-kill-terminal' ends the old
+program; nil (the default) leaves the old terminal/session running."
   :type 'boolean
   :group 'herdrel)
 

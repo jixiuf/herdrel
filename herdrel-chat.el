@@ -754,6 +754,17 @@ and logical group when they are available."
             (with-current-buffer old-buffer
               (set-buffer-modified-p nil))
             (kill-buffer old-buffer))
+          (when (and herdrel-chat-new-kill-old-terminal
+                     (stringp address)
+                     (not (equal address new-address))
+                     (herdrel-terminals :address address :live t))
+            (condition-case kill-err
+                (progn
+                  (herdrel-kill-terminal address)
+                  (message "herdrel: killed old terminal %s" address))
+              (error
+               (message "herdrel: could not kill old terminal %s: %s"
+                        address (error-message-string kill-err)))))
           (message "Started new session %s" new-address)
           new-address)
       (error
