@@ -120,14 +120,16 @@ pasting, so this should stay well above that limit."
 (defvar herdrel-chat--session-table (make-hash-table :test #'equal)
   "Map terminal addresses to `herdrel-chat--session' objects.")
 
-;; Reloading this file may redefine the session struct.  Drop old
-;; sessions so existing buffers reattach instead of hitting stale slots.
-(when (boundp 'herdrel-chat--session-table)
+(defun herdrel-chat-reset-sessions ()
+  "Cancel chat session timers and discard all cached sessions.
+Call this explicitly after reloading chat sources when the session
+struct layout changes; loading the library no longer resets state."
+  (interactive)
   (maphash (lambda (_address session)
              (ignore-errors
                (herdrel-chat--session-cancel-all-timers session)))
-           herdrel-chat--session-table))
-(setq herdrel-chat--session-table (make-hash-table :test #'equal))
+           herdrel-chat--session-table)
+  (setq herdrel-chat--session-table (make-hash-table :test #'equal)))
 
 (defvar herdrel-chat--hook-installed nil
   "Non-nil once the Core state hook has been installed.")

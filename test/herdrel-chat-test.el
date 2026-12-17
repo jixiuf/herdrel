@@ -125,6 +125,45 @@
                                 (equal (plist-get item :name) "ask_user_question")))
                          items))))
 
+(ert-deftest herdrel-fx-live-turn-expands-multiple-questions ()
+  "A multi-question ask_user_question result expands into all question items."
+  (let* ((question1 (list (cons 'question "First?")
+                          (cons 'options (list (list (cons 'label "yes"))
+                                               (list (cons 'label "no"))))))
+         (question2 (list (cons 'question "Second?")
+                          (cons 'options (list (list (cons 'label "red"))
+                                               (list (cons 'label "blue"))))))
+         (args (json-encode (list (cons 'questions (list question1 question2)))))
+         (output (json-encode
+                  (list (list (cons 'question "First?") (cons 'answer "yes"))
+                        (list (cons 'question "Second?") (cons 'answer "blue")))))
+         (preview (json-encode (list (cons 'state "completed")
+                                     (cons 'output_delta output))))
+         (running (json-encode
+                   (list (cons 'kind "item") (cons 'seq 1) (cons 'turn 1)
+                         (cons 'type "tool_running")
+                         (cons 'data
+                               (list (cons 'call_id "q1")
+                                     (cons 'tool_name "ask_user_question")
+                                     (cons 'arguments_json args))))))
+         (result (json-encode
+                  (list (cons 'kind "item") (cons 'seq 2) (cons 'turn 1)
+                        (cons 'type "tool_result")
+                        (cons 'data
+                              (list (cons 'call_id "q1")
+                                    (cons 'status "success")
+                                    (cons 'preview preview))))))
+         (log (concat running "\n" result "\n"))
+         (turn (herdrel-fx-parse-live-turn log))
+         (questions (cl-remove-if-not
+                     (lambda (item) (eq (plist-get item :kind) 'question))
+                     (plist-get turn :items))))
+    (should (= (length questions) 2))
+    (should (equal (plist-get (nth 0 questions) :prompt) "First?"))
+    (should (equal (plist-get (nth 0 questions) :selected) '(1)))
+    (should (equal (plist-get (nth 1 questions) :prompt) "Second?"))
+    (should (equal (plist-get (nth 1 questions) :selected) '(2)))))
+
 (ert-deftest herdrel-chat-renders-answered-question ()
   "Render answered questions with checked options and free-text answers."
   (let ((buffer (generate-new-buffer " *herdrel-chat-question*"))
@@ -157,6 +196,8 @@
           ;; Answered choices are display-only, not interactive checkboxes.
           (goto-char (point-min))
           (should (re-search-forward "^- \\[X\\] \\[1\\] staging — Staging server$" nil t))
+          (goto-char (match-beginning 0))
+          (should-not (herdrel-chat--choice-number-at-point))
           (should (eq (key-binding (kbd "SPC")) #'herdrel-chat-space)))
       (kill-buffer buffer))))
 
@@ -857,6 +898,8 @@
       (with-temp-buffer
         (herdrel-chat-mode)
         (insert "- [ ] [1] staging\n")
+        (add-text-properties (point-min) (point-max)
+                             '(herdrel-chat-choice 1))
         (goto-char (point-min))
         (herdrel-chat-ctrl-c-ctrl-c)
         (should (eql toggled 1))
@@ -871,7 +914,7 @@
         (should sent)))))
 
 (ert-deftest herdrel-chat-space-input-fallback ()
-  "SPC in the editable input area still inserts a space."
+  "SPC in the editable input area inserts a space, even on checkbox-like text."
   (let ((buffer (generate-new-buffer " *herdrel-chat-space*")))
     (unwind-protect
         (with-current-buffer buffer
@@ -879,8 +922,29 @@
           (herdrel-chat--view-init buffer)
           (goto-char (marker-position herdrel-chat--input-start))
           (call-interactively (key-binding (kbd "SPC")))
-          (should (equal (herdrel-chat--input-text) " ")))
+          (should (equal (herdrel-chat--input-text) " "))
+          (herdrel-chat-clear-input)
+          (goto-char (marker-position herdrel-chat--input-start))
+          (insert "hello\n- [ ] [1] test")
+          (goto-char (point-max))
+          (should-not (herdrel-chat--choice-number-at-point))
+          (let ((last-command-event ?\s))
+            (herdrel-chat-space))
+          (should (equal (herdrel-chat--input-text)
+                         "hello\n- [ ] [1] test ")))
       (kill-buffer buffer))))
+
+(ert-deftest herdrel-chat-reset-sessions-clears-table ()
+  "Explicit session reset clears cached sessions without relying on load."
+  (let ((saved herdrel-chat--session-table))
+    (unwind-protect
+        (progn
+          (setq herdrel-chat--session-table (make-hash-table :test #'equal))
+          (puthash "t-reset" (herdrel-chat--make-session :address "t-reset")
+                   herdrel-chat--session-table)
+          (herdrel-chat-reset-sessions)
+          (should-not (gethash "t-reset" herdrel-chat--session-table)))
+      (setq herdrel-chat--session-table saved))))
 
 (ert-deftest herdrel-chat-shell-command-quoting ()
   "Quote paths for the login shell wrapper."
@@ -1456,21 +1520,21 @@
             (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
                                     (buffer-string)))
             (should-not (herdrel-chat--session-sending session))
-            ;; A buffer rendered before the choice keymap property existed
-            ;; still toggles with SPC through the mode keymap's fallback.
+            ;; Font-lock may strip text properties from a choice line.  The
+            ;; overlay still carries the choice number and keymap.
             (let ((line-start (line-beginning-position))
                   (line-end (line-end-position))
                   (inhibit-read-only t))
-              (remove-overlays line-start line-end
-                               'herdrel-chat-choice-overlay t)
               (remove-text-properties
-               line-start line-end '(keymap nil herdrel-chat-choice nil))
+               line-start line-end
+               '(keymap nil mouse-face nil herdrel-chat-choice nil))
               (goto-char line-start)
-              (should (eq (key-binding (kbd "SPC")) #'herdrel-chat-space))
+              (should (eq (key-binding (kbd "SPC"))
+                          #'herdrel-chat-toggle-choice-at-point))
               (call-interactively (key-binding (kbd "SPC")))
               (should (string-match-p "^- \\[X\\] \\[1\\] staging$"
                                       (buffer-string)))
-              (should (eql (get-text-property (point) 'herdrel-chat-choice) 1))
+              (should (eql (get-char-property (point) 'herdrel-chat-choice) 1))
               ;; Restore unchecked state through the same path.
               (call-interactively (key-binding (kbd "SPC")))
               (should (string-match-p "^- \\[ \\] \\[1\\] staging$"
