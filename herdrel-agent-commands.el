@@ -20,7 +20,13 @@
 
 (declare-function herdrel-chat-open-terminal "herdrel-chat" (address &optional backend))
 (declare-function herdrel-chat--source-context "herdrel-chat" ())
+(declare-function herdrel-chat--context-location "herdrel-chat" ())
 (declare-function herdrel-chat--finish-session-switch "herdrel-chat" (source new-address))
+
+(defun herdrel-agent--chat-context ()
+  "Return (MACHINE . CWD) when the current buffer is a chat view, or nil."
+  (when (fboundp 'herdrel-chat--context-location)
+    (herdrel-chat--context-location)))
 
 (defun herdrel-agent--chat-source ()
   "Return the current chat source context, unless cleanup is deferred."
@@ -291,10 +297,17 @@ By default the current workspace directory is used as the session
 scope; a prefix argument lists sessions from all workspaces."
   (herdrel-ensure-connected)
   (let* ((all-workspaces (and current-prefix-arg t))
-         (context-machine (herdrel-current-machine))
-         (context-cwd (herdrel-current-directory))
-         (machine (nth 0 (herdrel-read-run-args
-                          :group nil :cwd nil :line nil :prompt-all nil)))
+         (chat-context (herdrel-agent--chat-context))
+         (context-machine (if chat-context
+                              (car chat-context)
+                            (herdrel-current-machine)))
+         (context-cwd (if chat-context
+                          (cdr chat-context)
+                        (herdrel-current-directory)))
+         (machine (if chat-context
+                      (unless (eq context-machine 'local) context-machine)
+                    (nth 0 (herdrel-read-run-args
+                            :group nil :cwd nil :line nil :prompt-all nil))))
          (backend (herdrel-agent-read-backend 'resume))
          (cwd (unless all-workspaces
                 (when (equal context-machine
@@ -336,8 +349,12 @@ non-nil list sessions from every workspace on MACHINE."
 (defun herdrel-agent--read-resume-last-args ()
   "Read arguments for `herdrel-agent-resume-last' using run defaults."
   (herdrel-ensure-connected)
-  (let* ((machine (nth 0 (herdrel-read-run-args
-                          :group nil :cwd nil :line nil)))
+  (let* ((chat-context (herdrel-agent--chat-context))
+         (machine (if chat-context
+                      (let ((context-machine (car chat-context)))
+                        (unless (eq context-machine 'local) context-machine))
+                    (nth 0 (herdrel-read-run-args
+                            :group nil :cwd nil :line nil))))
          (backend (herdrel-agent-read-backend 'resume-last)))
     (list backend machine nil)))
 
@@ -348,13 +365,20 @@ Return the new or attached Core terminal address."
   (interactive (herdrel-agent--read-resume-last-args))
   (herdrel-ensure-connected)
   (let* ((source (herdrel-agent--chat-source))
+         (chat-context (herdrel-agent--chat-context))
+         (context-machine (if chat-context
+                              (car chat-context)
+                            (herdrel-current-machine)))
+         (context-cwd (if chat-context
+                          (cdr chat-context)
+                        (herdrel-current-directory)))
          (spec (herdrel-agent--backend-spec backend 'resume-last))
          (location (herdrel-agent--normalize-location
                     machine
                     (or cwd
-                        (when (equal (herdrel-current-machine)
+                        (when (equal context-machine
                                      (or (herdrel--nonempty machine) 'local))
-                          (herdrel-current-directory)))))
+                          context-cwd))))
          (machine (car location))
          (cwd (cdr location))
          (ctx (list :backend backend :machine machine :cwd cwd))

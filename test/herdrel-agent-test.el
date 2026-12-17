@@ -296,6 +296,30 @@
             (should (equal (herdrel-agent--read-resume-args)
                            '("fake" nil nil t)))))))))
 
+(ert-deftest herdrel-agent-resume-from-chat-uses-session-location ()
+  "Resume in a chat buffer uses the chat session cwd, not default-directory."
+  (herdrel-agent-test--with-fake-backend
+    (let* ((old (generate-new-buffer " *agent-resume-ctx*"))
+           (session (herdrel-chat--make-session
+                     :address "t7" :backend "fake" :machine "devbox"
+                     :cwd "/srv/app")))
+      (unwind-protect
+          (with-current-buffer old
+            (herdrel-chat-mode)
+            (setq-local default-directory "/unrelated/")
+            (setq-local herdrel-chat--address "t7")
+            (setq-local herdrel-chat--session session)
+            (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                      ((symbol-function 'herdrel-terminals)
+                       (lambda (&rest _args) nil))
+                      ((symbol-function 'herdrel-agent-read-backend)
+                       (lambda (_capability) "fake"))
+                      ((symbol-function 'herdrel-read-run-args)
+                       (lambda (&rest _args) (error "Unexpected run args"))))
+              (should (equal (herdrel-agent--read-resume-args)
+                             '("fake" "devbox" "/srv/app" nil)))))
+        (kill-buffer old)))))
+
 (ert-deftest herdrel-agent-resume-passes-scope-context ()
   "Resume passes cwd and all-workspaces scope to the backend."
   (herdrel-agent-test--with-fake-backend

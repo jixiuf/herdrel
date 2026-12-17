@@ -738,6 +738,23 @@ accepted for `revert-buffer' remapping."
   (when (derived-mode-p 'herdrel-chat-mode)
     (cons (current-buffer) herdrel-chat--address)))
 
+(defun herdrel-chat--context-location ()
+  "Return (MACHINE . CWD) for the current chat view, or nil.
+Use the session's machine and working directory rather than the chat
+buffer's `default-directory', which may come from an unrelated buffer."
+  (when (derived-mode-p 'herdrel-chat-mode)
+    (let* ((session herdrel-chat--session)
+           (address (or (and session (herdrel-chat--session-address session))
+                        herdrel-chat--address))
+           (record (and address (car (herdrel-terminals :address address))))
+           (machine (or (and session (herdrel-chat--session-machine session))
+                        (and record (herdrel-terminal-field record 'machine))
+                        (and address (herdrel-address-machine address))))
+           (machine (if (herdrel--nonempty machine) machine 'local))
+           (cwd (or (and session (herdrel-chat--session-cwd session))
+                    (and record (herdrel-terminal-field record 'cwd)))))
+      (cons machine cwd))))
+
 (defun herdrel-chat--finish-session-switch (source new-address)
   "Apply chat cleanup settings after switching SOURCE to NEW-ADDRESS.
 SOURCE is (BUFFER . ADDRESS) captured from the previous chat view."
