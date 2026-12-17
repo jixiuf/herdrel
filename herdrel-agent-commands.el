@@ -73,6 +73,23 @@ Set this to nil to keep the terminal view instead."
          (group (herdrel--nonempty (herdrel-read-group))))
     (list backend machine cwd group nil)))
 
+(defun herdrel-agent--unique-terminal-name (base)
+  "Return BASE or a numbered variant not used by any live Core terminal."
+  (when (and (stringp base) (not (string-empty-p (string-trim base))))
+    (let* ((base (string-trim base))
+           (used (make-hash-table :test #'equal)))
+      (dolist (record (herdrel-terminals :live t))
+        (dolist (name (list (plist-get record :name)
+                            (herdrel-terminal-field record 'name)))
+          (when (and (stringp name) (not (string-empty-p name)))
+            (puthash name t used))))
+      (if (not (gethash base used))
+          base
+        (let ((n 2))
+          (while (gethash (format "%s-%d" base n) used)
+            (setq n (1+ n)))
+          (format "%s-%d" base n))))))
+
 (defun herdrel-agent--launch (command machine cwd group name task)
   "Launch COMMAND for an agent on MACHINE in CWD with GROUP, NAME and TASK.
 COMMAND is a validated backend command plist.  Return the new Core
@@ -81,7 +98,8 @@ terminal address."
          (line (plist-get command :line))
          (cwd (or (plist-get command :cwd) cwd))
          (machine (or (plist-get command :machine) machine))
-         (name (or name (plist-get command :name)))
+         (name (herdrel-agent--unique-terminal-name
+                (or name (plist-get command :name))))
          (result
           (if argv
               (herdrel-create-terminal :on machine :cwd cwd

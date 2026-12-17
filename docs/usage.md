@@ -76,7 +76,9 @@ commands stay agent-neutral.
 
 - **`M-x herdrel-agent-new`** (`C-c h N`) asks for the agent backend,
   machine, working directory and optional group, then starts the
-  backend's new-session command in a Core terminal.  With
+  backend's new-session command in a Core terminal.  Terminal names
+  that already exist on live terminals are automatically suffixed
+  (`fx`, `fx-2`, ...).  With
   `herdrel-agent-open-chat` enabled (the default), it opens the Org
   chat view afterwards; set it to `nil` to keep the terminal view.
 - **`M-x herdrel-agent-resume`** (`C-c h O`) lists saved and live
