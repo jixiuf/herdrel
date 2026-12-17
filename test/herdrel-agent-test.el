@@ -97,6 +97,21 @@
         (herdrel-agent-new "fake" nil "/repo" nil "fx")
         (should (equal (plist-get (car calls) :name) "fx-3"))))))
 
+(ert-deftest herdrel-agent-new-expands-local-cwd ()
+  "Local launch expands a tilde-prefixed working directory before Core."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat nil)
+          (calls nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest args)
+                   (push args calls)
+                   (cons "t-expanded" nil))))
+        (herdrel-agent-new "fake" nil "~/vmacs/dots/")
+        (should (equal (plist-get (car calls) :cwd)
+                       (expand-file-name "~/vmacs/dots/")))))))
+
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
   "New-agent command opens chat after launch by default."
   (herdrel-agent-test--with-fake-backend
