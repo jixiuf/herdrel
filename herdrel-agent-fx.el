@@ -57,6 +57,11 @@ Return nil when PID is not a positive integer."
   "Fetch fx detail for SESSION ID in CTX using TAIL turns via CALLBACK.
 If Core truncates the output, retry with fewer turns so the JSON stays
 within Core's machine.exec output limit."
+  ;; FIXME: Older turns beyond the largest --tail that fits Core's 8 MiB
+  ;; stdout limit are not loaded.  fx already has ACP history paging
+  ;; (`_meta.fx.historyPages' and `_fx/session/history', PR #4406); use
+  ;; that or an equivalent fx session CLI cursor/page option to load
+  ;; older pages on demand instead of only shrinking --tail.
   (let ((command (format "fx session %s --json --tail %d"
                          (herdrel-agent-backend-shell-quote id)
                          tail)))
