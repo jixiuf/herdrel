@@ -79,8 +79,10 @@ commands stay agent-neutral.
   backend's new-session command in a Core terminal.  Terminal names
   that already exist on live terminals are automatically suffixed
   (`fx`, `fx-2`, ...).  With
-  `herdrel-agent-open-chat` enabled (the default), it opens the Org
-  chat view afterwards; set it to `nil` to keep the terminal view.
+  `herdrel-agent-open-chat` enabled (the default), it opens only the
+  Org chat view and does not create a Ghostel terminal buffer; set it
+  to `nil` to open the terminal view instead.  If chat cannot attach,
+  the terminal view is opened as a fallback.
 - **`M-x herdrel-agent-resume`** (`C-c h O`) lists saved and live
   sessions on the selected machine.  Choosing a live session opens its
   existing terminal instead of launching a duplicate; choosing a saved

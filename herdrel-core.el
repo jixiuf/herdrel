@@ -98,14 +98,16 @@ Returns the terminal buffer."
     buf))
 
 (cl-defun herdrel-create-terminal (&key argv line template cwd name group on task
-                                        (keep t) display-action)
-  "Create a new Core terminal, attach to it, and display via `pop-to-buffer'.
+                                        (keep t) display-action (attach t))
+  "Create a new Core terminal, optionally attach, and display it.
 Supply ARGV, LINE or a Core TEMPLATE name.  With TEMPLATE, Core combines
 the template body and TASK into its first message.  Otherwise Herdrel
 sends TASK after attaching.  Omit all three launch options for a shell.
 Pass CWD unchanged to the target machine ON.  NAME sets the terminal
-name, GROUP the logical group, KEEP process retention (default t) and
-DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
+name, GROUP the logical group, KEEP process retention (default t),
+DISPLAY-ACTION the placement and ATTACH non-nil (default t) whether to
+create and display a terminal view.  Return (ADDRESS . BUF); BUF is nil
+when ATTACH is nil."
   (when (and template (or argv line (not (herdrel--nonempty template))))
     (user-error "Supply a nonempty template name without argv or line"))
   (herdrel-vt-ensure-ghostel)
@@ -158,7 +160,8 @@ DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
             'herdrel
             (format "Created terminal %s, but could not confirm group %S: %s"
                     addr group (error-message-string err))))))
-      (let ((buf (herdrel-open-terminal addr :display-action display-action)))
+      (let ((buf (when attach
+                   (herdrel-open-terminal addr :display-action display-action))))
         (when (and (not template) (herdrel--nonempty task))
           (herdrel-send-text addr task))
         (cons addr buf)))))

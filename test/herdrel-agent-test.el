@@ -78,7 +78,8 @@
           (should (equal (plist-get args :line) "fake-agent --new"))
           (should (equal (plist-get args :group) "grp"))
           (should (equal (plist-get args :name) "named"))
-          (should (equal (plist-get args :task) "task")))))))
+          (should (equal (plist-get args :task) "task"))
+          (should (eq (plist-get args :attach) t)))))))
 
 (ert-deftest herdrel-agent-launch-disambiguates-terminal-name ()
   "Launching an agent suffixes a name already used by a live terminal."
@@ -157,17 +158,61 @@
           (should (equal (plist-get args :cwd) "/srv/app/")))))))
 
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
-  "New-agent command opens chat after launch by default."
+  "New-agent command opens chat without creating a Ghostel terminal buffer."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat t)
+          (opened nil)
+          (args nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest value)
+                   (setq args value)
+                   (cons "t-chat" nil)))
+                ((symbol-function 'herdrel-chat-open-terminal)
+                 (lambda (address) (push address opened))))
+        (herdrel-agent-new "fake")
+        (should (equal opened '("t-chat")))
+        (should-not (plist-get args :attach))))))
+
+(ert-deftest herdrel-agent-new-retries-chat-after-terminal-event ()
+  "A chat open race waits for the new terminal record and retries."
+  (herdrel-agent-test--with-fake-backend
+    (let ((herdrel-agent-open-chat t)
+          (opened nil)
+          (attempts 0))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals)
+                 (lambda (&rest args)
+                   (when (equal (plist-get args :address) "t-race")
+                     (list (list :address "t-race" :state "live")))))
+                ((symbol-function 'herdrel-create-terminal)
+                 (lambda (&rest _args) (cons "t-race" nil)))
+                ((symbol-function 'herdrel-chat-open-terminal)
+                 (lambda (address)
+                   (setq attempts (1+ attempts))
+                   (if (= attempts 1)
+                       (user-error "Unknown terminal: %s" address)
+                     (push address opened)))))
+        (herdrel-agent-new "fake")
+        (should (= attempts 2))
+        (should (equal opened '("t-race")))))))
+
+(ert-deftest herdrel-agent-new-falls-back-to-terminal-when-chat-fails ()
+  "A chat backend failure falls back to opening the terminal view."
   (herdrel-agent-test--with-fake-backend
     (let ((herdrel-agent-open-chat t)
           (opened nil))
       (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-terminals) (lambda (&rest _args) nil))
                 ((symbol-function 'herdrel-create-terminal)
-                 (lambda (&rest _args) (cons "t-chat" nil)))
+                 (lambda (&rest _args) (cons "t-fallback" nil)))
                 ((symbol-function 'herdrel-chat-open-terminal)
+                 (lambda (_address) (error "not ready")))
+                ((symbol-function 'herdrel-open-terminal)
                  (lambda (address) (push address opened))))
         (herdrel-agent-new "fake")
-        (should (equal opened '("t-chat")))))))
+        (should (equal opened '("t-fallback")))))))
 
 (ert-deftest herdrel-agent-resume-launches-saved-session ()
   "Resuming a saved session launches the backend resume command."

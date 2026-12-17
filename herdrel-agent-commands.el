@@ -133,15 +133,26 @@ terminal address."
          (cwd (cdr location))
          (name (herdrel-agent--unique-terminal-name
                 (or name (plist-get command :name))))
+         (attach (not herdrel-agent-open-chat))
          (result
           (if argv
               (herdrel-create-terminal :on machine :cwd cwd
                                        :argv (vconcat argv)
-                                       :name name :group group :task task)
+                                       :name name :group group :task task
+                                       :attach attach)
             (herdrel-create-terminal :on machine :cwd cwd
                                      :line line
-                                     :name name :group group :task task))))
+                                     :name name :group group :task task
+                                     :attach attach))))
     (car result)))
+
+(defun herdrel-agent--terminal-settled-p (address &optional timeout)
+  "Wait up to TIMEOUT seconds for Core state to report terminal ADDRESS."
+  (let ((deadline (+ (float-time) (or timeout 2.0))))
+    (while (and (not (herdrel-terminals :address address))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (herdrel-terminals :address address)))
 
 (defun herdrel-agent--maybe-open-chat (address)
   "Open the chat view for ADDRESS when `herdrel-agent-open-chat' is non-nil.
@@ -150,8 +161,17 @@ A terminal view stays available when the backend cannot attach a chat."
     (condition-case err
         (herdrel-chat-open-terminal address)
       (error
-       (message "herdrel: opened terminal %s; chat view unavailable: %s"
-                address (error-message-string err))))))
+       (if (and (string-match-p "Unknown terminal" (error-message-string err))
+                (herdrel-agent--terminal-settled-p address))
+           (condition-case err2
+               (herdrel-chat-open-terminal address)
+             (error
+              (message "herdrel: opening terminal %s; chat view unavailable: %s"
+                       address (error-message-string err2))
+              (herdrel-open-terminal address)))
+         (message "herdrel: opening terminal %s; chat view unavailable: %s"
+                  address (error-message-string err))
+         (herdrel-open-terminal address))))))
 
 (defun herdrel-agent--open-terminal (address)
   "Open ADDRESS as chat when enabled, otherwise as a terminal."
