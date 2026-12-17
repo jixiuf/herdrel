@@ -506,6 +506,145 @@ Each step has :assistant and :calls; each call has :id, :name and
     (when (listp raw)
       (delq nil (mapcar #'herdrel-fx--step raw)))))
 
+(defun herdrel-fx--question-option (option number)
+  "Convert raw question option OPTION at NUMBER to a plist, or nil."
+  (when (listp option)
+    (let ((label (herdrel-fx--str option :label)))
+      (when (and label (not (string-blank-p label)))
+        (let ((description (herdrel-fx--str option :description)))
+          (list :number number
+                :label (string-trim label)
+                :description (and description
+                                  (not (string-blank-p description))
+                                  (string-trim description))))))))
+
+(defun herdrel-fx--parse-question-arguments (arguments)
+  "Parse ask_user_question ARGUMENTS JSON into question plists.
+Each question plist has :prompt and :options; each option has :number,
+:label and optional :description."
+  (when (and (stringp arguments) (not (string-blank-p arguments)))
+    (let* ((obj (herdrel-fx--first-object arguments))
+           (questions (and (listp obj) (plist-get obj :questions))))
+      (when (listp questions)
+        (let ((result nil))
+          (dolist (question questions)
+            (when (listp question)
+              (let* ((prompt (herdrel-fx--str question :question))
+                     (raw-options (plist-get question :options))
+                     (options nil)
+                     (number 0))
+                (when (and prompt (not (string-blank-p prompt)))
+                  (when (listp raw-options)
+                    (dolist (option raw-options)
+                      (when (listp option)
+                        (setq number (1+ number))
+                        (when-let* ((parsed (herdrel-fx--question-option
+                                             option number)))
+                          (push parsed options)))))
+                  (push (list :prompt (string-trim prompt)
+                              :options (nreverse options))
+                        result)))))
+          (nreverse result))))))
+
+(defun herdrel-fx--parse-question-answers (output)
+  "Parse ask_user_question tool result OUTPUT into answer plists.
+Return a list of plists (:question QUESTION :answer ANSWER), or nil."
+  (when (and (stringp output) (not (string-blank-p output)))
+    (let* ((text (string-trim output))
+           (parsed (and (string-prefix-p "[" text)
+                        (herdrel-fx--parse-json text))))
+      (when (listp parsed)
+        (delq nil
+              (mapcar
+               (lambda (entry)
+                 (when (listp entry)
+                   (let ((question (herdrel-fx--str entry :question))
+                         (answer (herdrel-fx--str entry :answer)))
+                     (when (stringp answer)
+                       (list :question question :answer answer)))))
+               parsed))))))
+
+(defun herdrel-fx--question-selection (options answer)
+  "Split ANSWER lines into selected option numbers and free text for OPTIONS.
+Return (SELECTED . TEXT), where SELECTED is a list of matched option
+numbers and TEXT is any remaining free-text answer."
+  (let ((selected nil)
+        (rest nil))
+    (when (stringp answer)
+      (dolist (line (split-string (replace-regexp-in-string "\r" "" answer)
+                                  "\n"))
+        (let ((clean (string-trim line)))
+          (unless (string-empty-p clean)
+            (let ((option (cl-find-if
+                           (lambda (candidate)
+                             (equal clean
+                                    (string-trim
+                                     (or (plist-get candidate :label) ""))))
+                           options)))
+              (if option
+                  (unless (memql (plist-get option :number) selected)
+                    (push (plist-get option :number) selected))
+                (push clean rest)))))))
+    (cons (nreverse selected)
+          (let ((text (string-join (nreverse rest) "\n")))
+            (and (not (string-empty-p text)) text)))))
+
+(defun herdrel-fx--question-items (prefix call)
+  "Return question chat items for ask_user_question CALL, or nil.
+PREFIX is used to build stable item IDs.  Return nil when CALL is not
+an ask_user_question call or its arguments cannot be parsed."
+  (when (and (listp call)
+             (equal (plist-get call :name) "ask_user_question"))
+    (let* ((questions (herdrel-fx--parse-question-arguments
+                       (plist-get call :arguments-json)))
+           (output (plist-get call :output))
+           (answers (herdrel-fx--parse-question-answers output))
+           (fallback-answer (and (null answers)
+                                 (stringp output)
+                                 (not (string-blank-p output))
+                                 (string-trim output)))
+           (index 0)
+           (items nil))
+      (dolist (question questions)
+        (let* ((prompt (plist-get question :prompt))
+               (options (plist-get question :options))
+               (answer-entry
+                (or (cl-find-if
+                     (lambda (entry)
+                       (let ((entry-question (plist-get entry :question)))
+                         (and (stringp entry-question)
+                              (equal (string-trim prompt)
+                                     (string-trim entry-question)))))
+                     answers)
+                    (nth index answers)))
+               (answer (cond
+                        ((and (listp answer-entry)
+                              (stringp (plist-get answer-entry :answer)))
+                         (plist-get answer-entry :answer))
+                        ((and (null answers) fallback-answer)
+                         fallback-answer)
+                        (t nil)))
+               (selection (herdrel-fx--question-selection options answer)))
+          (push (list :id (format "%s-q%d" prefix index)
+                      :kind 'question
+                      :title "Question"
+                      :prompt prompt
+                      :options options
+                      :selected (car selection)
+                      :answer (cdr selection)
+                      :answered (and answer t))
+                items)
+          (setq index (1+ index))))
+      (nreverse items))))
+
+(defun herdrel-fx--call-items (id call)
+  "Return chat items for one tool CALL with item ID prefix ID.
+ask_user_question calls become structured question items; otherwise a
+single generic tool item is returned."
+  (or (herdrel-fx--question-items id call)
+      (let ((item (herdrel-fx--call-item id call)))
+        (and item (list item)))))
+
 (defun herdrel-fx--call-item (id call)
   "Return a tool item ID for CALL plist, or nil.
 CALL has :name and :arguments-json."
@@ -555,17 +694,17 @@ CALL has :name and :arguments-json."
               (cl-loop
                for call in (plist-get step :calls)
                for k from 0
-               do (let ((item (herdrel-fx--call-item
-                               (format "fx-%d-tool-%d-%d" index j k)
-                               call)))
-                    (when item (push item items)))))
+               do (dolist (item (herdrel-fx--call-items
+                                 (format "fx-%d-tool-%d-%d" index j k)
+                                 call))
+                    (push item items))))
         (let ((call (plist-get entry :tool_call)))
           (when (and (listp call) (herdrel-fx--str call :name))
-            (let ((item (herdrel-fx--call-item
-                         (format "fx-%d-tool-0" index)
-                         (list :name (herdrel-fx--str call :name)
-                               :arguments-json (herdrel-fx--str call :arguments_json)))))
-              (when item (push item items))))))
+            (dolist (item (herdrel-fx--call-items
+                           (format "fx-%d-tool-0" index)
+                           (list :name (herdrel-fx--str call :name)
+                                 :arguments-json (herdrel-fx--str call :arguments_json))))
+              (push item items)))))
       (when interrupted
         (push (list :id (format "fx-%d-stop" index)
                     :kind 'notice :text "interrupted")
@@ -691,8 +830,19 @@ streaming assistant cell or nil.  Return the updated STREAMING-CELL."
             (puthash call t settled)
             (when-let* ((cell (gethash call tools))
                         (output (herdrel-fx--tool-output-text raw)))
-              (let ((item (copy-sequence (car cell))))
-                (setcar cell (plist-put item :output output))))))
+              (let* ((item (copy-sequence (car cell)))
+                     (name (plist-get item :name))
+                     (updated (plist-put item :output output))
+                     (questions
+                      (and (equal name "ask_user_question")
+                           (herdrel-fx--question-items
+                            (plist-get item :id)
+                            (list :name name
+                                  :arguments-json (plist-get item :input)
+                                  :output output)))))
+                (if (and questions (= (length questions) 1))
+                    (setcar cell (plist-put (car questions) :state 'done))
+                  (setcar cell updated))))))
         streaming-cell)
        (t streaming-cell)))))
 

@@ -1,0 +1,56 @@
+{
+  "kind": "session_detail",
+  "history_len": 1,
+  "history": [
+    {
+      "kind": "assistant",
+      "user": {
+        "text": "ask me"
+      },
+      "assistant": "done",
+      "execution": {
+        "schema_version": 3,
+        "tool_steps": [
+          {
+            "assistant": "",
+            "tool_calls": [
+              {
+                "id": "q1",
+                "name": "ask_user_question",
+                "arguments_json": "{\"questions\": [{\"question\": \"Which environment?\", \"options\": [{\"label\": \"staging\", \"description\": \"Staging server\"}, {\"label\": \"production\", \"description\": \"Production server\"}, {\"label\": \"qa\", \"description\": \"QA server\"}]}]}"
+              }
+            ],
+            "tool_results": [
+              {
+                "tool_call_id": "q1",
+                "tool_name": "ask_user_question",
+                "status": "success",
+                "output": "[{\"question\": \"Which environment?\", \"answer\": \"staging\\nqa\"}]"
+              }
+            ]
+          },
+          {
+            "assistant": "",
+            "tool_calls": [
+              {
+                "id": "q2",
+                "name": "ask_user_question",
+                "arguments_json": "{\"questions\": [{\"question\": \"Custom answer?\", \"options\": [{\"label\": \"yes\"}, {\"label\": \"no\"}]}]}"
+              }
+            ],
+            "tool_results": [
+              {
+                "tool_call_id": "q2",
+                "tool_name": "ask_user_question",
+                "status": "success",
+                "output": "[{\"question\": \"Custom answer?\", \"answer\": \"my custom env\"}]"
+              }
+            ]
+          }
+        ],
+        "files": [],
+        "steering": []
+      }
+    }
+  ]
+}
