@@ -173,6 +173,27 @@
                       herdrel-agent-test--spec))
           (remhash "t-explicit" herdrel-chat--session-table))))))
 
+(ert-deftest herdrel-agent-read-new-args-uses-run-defaults ()
+  "Agent new uses the same machine/group/cwd defaults as `herdrel-run'."
+  (herdrel-agent-test--with-fake-backend
+    (let ((default-directory "/ssh:box:/srv/app/")
+          (herdrel-machine-tramp-alist '(("dev" . "/ssh:box:")))
+          (herdrel-run-inherit-machine t)
+          (current-prefix-arg nil))
+      (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                ((symbol-function 'herdrel-read-group)
+                 (lambda (&rest _args) "ops"))
+                ((symbol-function 'herdrel-read-directory)
+                 (lambda (&rest _args) (error "Unexpected cwd prompt")))
+                ((symbol-function 'herdrel-read-command)
+                 (lambda (&rest _args) (error "Unexpected command prompt")))
+                ((symbol-function 'herdrel-read-machine)
+                 (lambda (&rest _args) (error "Unexpected machine prompt")))
+                ((symbol-function 'herdrel-agent-read-backend)
+                 (lambda (_capability) "fake")))
+        (should (equal (herdrel-agent--read-new-args)
+                       '("fake" "dev" nil "ops" nil)))))))
+
 (ert-deftest herdrel-agent-new-opens-chat-when-enabled ()
   "New-agent command opens chat without creating a Ghostel terminal buffer."
   (herdrel-agent-test--with-fake-backend

@@ -74,9 +74,10 @@ history and pin stay with the original terminal.
 Agent launch and resume dispatch through the registered backend, so the
 commands stay agent-neutral.
 
-- **`M-x herdrel-agent-new`** (`C-c h N`) asks for the agent backend,
-  machine, working directory and optional group, then starts the
-  backend's new-session command in a Core terminal.  Terminal names
+- **`M-x herdrel-agent-new`** (`C-c h N`) uses the same
+  machine/group/working-directory defaults as `herdrel-run` and asks
+  for the agent backend, then starts the backend's new-session command
+  in a Core terminal.  Terminal names
   that already exist on live terminals are automatically suffixed
   (`fx`, `fx-2`, ...).  With
   `herdrel-agent-open-chat` enabled (the default), it opens only the
@@ -93,11 +94,13 @@ commands stay agent-neutral.
 
 From a TRAMP buffer with a unique
 [`herdrel-machine-tramp-alist`](configuration.md#writable-remote-editing-via-tramp)
-mapping, `herdrel-agent-new` inherits the mapped Core machine and
-defaults the working directory to the current TRAMP path (stripping the
-TRAMP prefix).  `herdrel-agent-resume` and `herdrel-agent-resume-last`
-operate on that machine as well; an unmapped TRAMP path with no
-explicit machine is rejected with a clear configuration error.
+mapping, `herdrel-agent-new` inherits the mapped Core machine and uses
+Core's default directory on that machine, matching `herdrel-run`
+(only the machine is inherited).  `herdrel-agent-resume` and
+`herdrel-agent-resume-last` operate on that machine as well; an
+unmapped TRAMP path with no explicit machine is rejected with a clear
+configuration error.  Direct Lisp calls and project launches that pass
+a TRAMP path as `cwd` still strip the TRAMP prefix automatically.
 
 For `fx`, saved sessions come from `fx sessions --all --json`, live
 terminal matching uses the reported pid, new sessions run `fx`, and
